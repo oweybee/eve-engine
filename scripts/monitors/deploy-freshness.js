@@ -44,6 +44,26 @@ const path = require('node:path');
 const BASE = process.env.FRESHNESS_BASE_URL || 'https://maxedge.live';
 
 /**
+ * THE FIREWALL PASS (30 Nov 2026).
+ *
+ * On 28 Nov Vercel Bot Protection went to Challenge on eve-frontend. A runner
+ * calling with fetch is exactly what that blocks, so every route answered 429
+ * and this check failed on a site that was fine. A firewall rule now bypasses
+ * bot protection when `x-maxedge-monitor` carries the shared secret, and the
+ * secret lives in this repo's Actions secrets as MONITOR_BYPASS_TOKEN.
+ *
+ * Without the secret the check still runs, and on a challenged site it fails
+ * with a 429 that says why, rather than going quiet.
+ */
+// Never hand the secret to an origin other than ours, whatever base_url a
+// manual run was given.
+const OUR_HOSTS = ['maxedge.live', 'www.maxedge.live'];
+const BYPASS_TOKEN = OUR_HOSTS.includes(new URL(BASE).hostname)
+  ? (process.env.MONITOR_BYPASS_TOKEN || '')
+  : '';
+const BYPASS_HEADER = 'x-maxedge-monitor';
+
+/**
  * How far past its own window a route may drift before this is a fault.
  *
  * Three, not one. `revalidate` is a floor, not a promise: Vercel answers from
@@ -107,7 +127,10 @@ async function probe(route) {
     try {
       const res = await fetch(url, {
         redirect: 'follow',
-        headers: { 'user-agent': 'maxedge-deploy-freshness' },
+        headers: {
+          'user-agent': 'maxedge-deploy-freshness',
+          ...(BYPASS_TOKEN ? { [BYPASS_HEADER]: BYPASS_TOKEN } : {}),
+        },
         signal: AbortSignal.timeout(30_000),
       });
       const ageHeader = res.headers.get('age');
@@ -151,7 +174,12 @@ async function main() {
       continue;
     }
     if (res.status !== 200) {
-      failures.push(`${route} returned HTTP ${res.status}`);
+      const why = res.status === 429
+        ? (BYPASS_TOKEN
+            ? ' (challenged by Vercel bot protection: check the "Monitor bypass" firewall rule is published and its value matches MONITOR_BYPASS_TOKEN)'
+            : ' (challenged by Vercel bot protection: MONITOR_BYPASS_TOKEN is not set)')
+        : '';
+      failures.push(`${route} returned HTTP ${res.status}${why}`);
       report.push({ route, window: seconds, age: res.age, status: res.status, ok: false });
       continue;
     }
