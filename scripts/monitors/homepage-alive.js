@@ -58,6 +58,24 @@
 
 const BASE = process.env.HOMEPAGE_BASE_URL || 'https://maxedge.live'
 
+/* THE FIREWALL PASS (30 Nov 2026). Vercel Bot Protection has been on Challenge
+   since 28 Nov, and it challenges headless Chromium too, so this check got a
+   429 instead of the page. A firewall rule bypasses bot protection when
+   `x-maxedge-monitor` carries MONITOR_BYPASS_TOKEN.
+
+   ONLY TO OUR OWN ORIGIN. The page's client fetches to Supabase are
+   cross-origin, and an unknown custom header on those would trigger a CORS
+   preflight that can fail, which would empty the board and make this alarm
+   fire on its own header. So the header is added per request, by route, and
+   only where the request's origin is the site's. */
+// Never hand the secret to an origin other than ours, whatever base_url a
+// manual run was given.
+const OUR_HOSTS = ['maxedge.live', 'www.maxedge.live']
+const BYPASS_TOKEN = OUR_HOSTS.includes(new URL(BASE).hostname)
+  ? (process.env.MONITOR_BYPASS_TOKEN || '')
+  : ''
+const BYPASS_HEADER = 'x-maxedge-monitor'
+
 /** How long to let the client fetch settle before calling the board empty. */
 const SETTLE_MS = Number(process.env.HOMEPAGE_SETTLE_MS || 25_000)
 
@@ -185,6 +203,15 @@ async function readPage() {
   const browser = await chromium.launch(exe ? { executablePath: exe } : { channel: 'chromium' })
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+    if (BYPASS_TOKEN) {
+      // Both hosts, so a redirect between them keeps the pass.
+      await page.route(
+        (url) => url.protocol === 'https:' && OUR_HOSTS.includes(url.hostname),
+        (route) => route.continue({
+          headers: { ...route.request().headers(), [BYPASS_HEADER]: BYPASS_TOKEN },
+        }),
+      )
+    }
     const response = await page.goto(BASE, { waitUntil: 'domcontentloaded', timeout: 45_000 })
     const status = response ? response.status() : 0
     if (status !== 200) return { status, pickState: null }
@@ -250,7 +277,12 @@ async function main() {
   }
 
   if (page.status !== 200) {
-    console.error(`::error::${BASE} answered ${page.status}`)
+    const why = page.status === 429
+      ? (BYPASS_TOKEN
+          ? ' (challenged by Vercel bot protection: check the "Monitor bypass" firewall rule is published and its value matches MONITOR_BYPASS_TOKEN)'
+          : ' (challenged by Vercel bot protection: MONITOR_BYPASS_TOKEN is not set)')
+      : ''
+    console.error(`::error::${BASE} answered ${page.status}${why}`)
     if (json) console.log(JSON.stringify({ ok: false, code: 'bad-status', status: page.status }))
     process.exit(1)
   }
