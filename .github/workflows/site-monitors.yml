@@ -67,6 +67,9 @@ jobs:
           # key is the publishable one that already ships in the site's bundle.
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          # Gets past Vercel bot protection (on Challenge since 28 Nov) via
+          # the "Monitor bypass" firewall rule. Sent to maxedge.live only.
+          MONITOR_BYPASS_TOKEN: ${{ secrets.MONITOR_BYPASS_TOKEN }}
         run: node scripts/monitors/homepage-alive.js
 
   deploy-freshness:
@@ -87,4 +90,5 @@ jobs:
       - name: Check deploy freshness
         env:
           FRESHNESS_BASE_URL: ${{ github.event.inputs.base_url || 'https://maxedge.live' }}
+          MONITOR_BYPASS_TOKEN: ${{ secrets.MONITOR_BYPASS_TOKEN }}
         run: node scripts/monitors/deploy-freshness.js
