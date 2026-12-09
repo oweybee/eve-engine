@@ -5,7 +5,7 @@
 'use strict';
 const assert = require('assert');
 const { costOf, daysInMonth, seasonProgress, planDailySpend, dailyLedger, withinDailyBudget,
-        leagueDayWeight, allocateByValue } = require('./lib/oddsApiBudget');
+        leagueDayWeight, allocateByValue, billingCycle, counterRenewed } = require('./lib/oddsApiBudget');
 
 let passed = 0;
 function test(n, f) {
@@ -175,6 +175,36 @@ test('a day of ticks now costs the DAY budget, not the day budget per tick', () 
   }
   assert.strictEqual(spent, ceiling, `a day of ticks spent ${spent}, ceiling ${ceiling}`);
   assert.ok(spent * 31 < 100000, 'a full month stays inside the allowance');
+});
+
+const iso = d => d.toISOString().slice(0, 10);
+
+test('billing cycle runs from the renewal day to the next, not the 1st', () => {
+  const c = billingCycle(new Date('2027-01-03T12:00:00Z'), 9);
+  assert.strictEqual(iso(c.start), '2026-12-09');
+  assert.strictEqual(iso(c.end), '2027-01-09');
+  const d = billingCycle(new Date('2026-12-09T00:30:00Z'), 9);
+  assert.strictEqual(iso(d.start), '2026-12-09', 'renewal day itself opens the new cycle');
+});
+
+test('a plan bought on the 31st renews on the last day of a short month', () => {
+  const c = billingCycle(new Date('2027-02-15T00:00:00Z'), 31);
+  assert.strictEqual(iso(c.start), '2027-01-31');
+  assert.strictEqual(iso(c.end), '2027-02-28');
+});
+
+test('a missing reset day falls back to the calendar month', () => {
+  const c = billingCycle(new Date('2026-12-20T00:00:00Z'), undefined);
+  assert.strictEqual(iso(c.start), '2026-12-01');
+  assert.strictEqual(iso(c.end), '2027-01-01');
+});
+
+test('only a real drop in the counter reads as a renewal', () => {
+  assert.strictEqual(counterRenewed(18500, 2), true);
+  assert.strictEqual(counterRenewed(1200, 1198), false, 'two runs out of order');
+  assert.strictEqual(counterRenewed(1200, 1400), false);
+  assert.strictEqual(counterRenewed(undefined, 3), false);
+  assert.strictEqual(counterRenewed(null, 3), false);
 });
 
 console.log(`\nodds budget tests: ${passed} passed${process.exitCode ? ' (with failures)' : ''}`);
