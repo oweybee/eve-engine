@@ -164,12 +164,14 @@ test('every tracked league resolves to its real sport key', () => {
   assert.strictEqual(map.russia_premierleague, 'soccer_russia_premier_league');
   assert.strictEqual(map.ucl, 'soccer_uefa_champs_league');
   assert.strictEqual(map.uecl, 'soccer_uefa_europa_conference_league');
+  assert.strictEqual(map.uel, 'soccer_uefa_europa_league');
+  assert.strictEqual(map.fa_cup, 'soccer_fa_cup');
 
-  // 36 of 38. THE OTHER TWO ARE NOT A BUG HERE: the catalogue carries no
+  // 38 of 40 (UEL and the FA Cup added 9 Dec 2026). THE OTHER TWO ARE NOT A BUG HERE: the catalogue carries no
   // England National League and no Romanian division, so `ec` and
   // romania_superliga are `unavailable` — a fact about the feed. The test
   // asserts the COUNT so a future catalogue that adds one is noticed.
-  assert.strictEqual(Object.keys(map).length, 36, 'expected 36 of 38 to resolve');
+  assert.strictEqual(Object.keys(map).length, 38, "expected 38 of 40 to resolve");
   assert.deepStrictEqual(unavailable.sort(), ['ec', 'romania_superliga']);
   assert.deepStrictEqual(unmatched, [], 'nothing we expect a key for may be missing');
   assert.deepStrictEqual(renamed, [], 'no rename against the captured catalogue');
@@ -193,8 +195,7 @@ test('the near-misses in the catalogue are not swallowed', () => {
   // Each of these sits one greedy regex away from a league we DO want.
   for (const trap of ['soccer_brazil_serie_b', 'soccer_germany_liga3',
                       'soccer_sweden_superettan', 'soccer_uefa_champs_league_women',
-                      'soccer_uefa_champs_league_qualification',
-                      'soccer_uefa_europa_league', 'soccer_fa_cup']) {
+                      'soccer_uefa_champs_league_qualification']) {
     assert.ok(!taken.has(trap), `${trap} was claimed by a tracked league`);
   }
 });
@@ -221,7 +222,7 @@ test('the title fallback fires on a renamed key, and refuses an ambiguous one', 
 test('an empty catalogue resolves nothing and says so — it does not throw', () => {
   const empty = mapSportKeys([]);
   assert.deepStrictEqual(empty.map, {});
-  assert.ok(empty.unmatched.length + empty.unavailable.length === 38);
+  assert.ok(empty.unmatched.length + empty.unavailable.length === 40);
   assert.deepStrictEqual(mapSportKeys(null).map, {});
 });
 
