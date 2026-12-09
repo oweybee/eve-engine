@@ -366,5 +366,20 @@ test('a non-UK book never sets the best price (Man City v PSG, 14 Oct 2026)', ()
   }
 });
 
+test('The Odds API UK books can set the price; its exchanges never can (9 Dec 2026)', () => {
+  for (const b of ['coral', 'ladbrokes_uk', 'betfred_uk', 'boylesports', 'betway',
+                   'livescorebet', 'virginbet', 'betano_uk', 'sport888']) {
+    assert.ok(ma.TAKEABLE_BOOKS.includes(b), `${b} should be able to trigger a signal`);
+  }
+  for (const b of ['betfair_ex_uk', 'smarkets', 'matchbook', 'pinnacle']) {
+    assert.ok(!ma.BETTABLE_BOOKS.includes(b), `${b} must never be in the panel`);
+  }
+  const r = ma.bestBettablePrice([
+    { bookmaker: 'smarkets', odds: 2.30 }, { bookmaker: 'coral', odds: 2.12 },
+    { bookmaker: 'bet365', odds: 2.05 },
+  ]);
+  assert.strictEqual(r.book, 'coral');
+});
+
 console.log(`\n${failed === 0 ? '✓' : '✗'} market anchor + veto: ${passed} passed, ${failed} failed\n`);
 process.exit(failed === 0 ? 0 : 1);

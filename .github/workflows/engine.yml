@@ -128,6 +128,18 @@ jobs:
       LAMBDA_BOARD_ENABLED:      'false'
       # onnxruntime-node postinstall fetches CUDA extras we don't need
       ONNXRUNTIME_NODE_INSTALL_CUDA: 'skip'
+      # The Odds API: UK book BREADTH beside API-Football (restored Dec 2026).
+      # With no ODDS_API_KEY secret the step skips and changes nothing.
+      # ODDS_API_MONTHLY_CREDITS must match the plan you pay for: the pacer
+      # spreads that pool over the month's football, and the reserve stops
+      # spend before the account runs dry. It defaults to the 20K plan, so a
+      # missing variable under-spends a bigger plan rather than overspending
+      # a smaller one.
+      ODDS_API_KEY:              ${{ secrets.ODDS_API_KEY }}
+      ODDS_API_REGIONS:          ${{ vars.ODDS_API_REGIONS || 'uk' }}
+      ODDS_API_MARKETS_PREMATCH: ${{ vars.ODDS_API_MARKETS_PREMATCH || 'h2h,totals' }}
+      ODDS_API_RESERVE:          ${{ vars.ODDS_API_RESERVE || '1000' }}
+      ODDS_API_MONTHLY_CREDITS:  ${{ vars.ODDS_API_MONTHLY_CREDITS || '20000' }}
       SHARPNESS_MULTI_BOOK:      ${{ vars.SHARPNESS_MULTI_BOOK  }}
       SHARPNESS_SINGLE_BOOK:     ${{ vars.SHARPNESS_SINGLE_BOOK }}
       MULTI_BOOK_THRESHOLD:      ${{ vars.MULTI_BOOK_THRESHOLD  }}
@@ -172,11 +184,19 @@ jobs:
       # ordering meant the soft books were always one tick stale: computeValues
       # priced from whatever was in `odds` when the loop started, and the Odds
       # API rows landed afterwards, so the best price a reader saw came from
-      # THE BREADTH HALF IS GONE (11 Oct 2026). This note used to explain the
-      # ordering between two providers: The Odds API for breadth, API-Football
-      # for frequency. The Odds API was removed after its key was rejected with
-      # a 401 from 10 Oct 14:31 and the provider decision settled on
-      # API-Football alone. One ingest, one clock.
+      # the previous cycle's book set. So: both ingests land, THEN compute.
+      #
+      # RESTORED Dec 2026. It was removed on 11 Oct after its key was rejected
+      # with a 401 for a day and a half and nothing said so, because this step
+      # is continue-on-error and a failed step inside a green job is silent.
+      # It is now on the health report below, so a rejected key, an exhausted
+      # account or a crash posts [DEGRADED] to the alert channel on every run
+      # until it is fixed. A MISSING key is not a failure: the script skips.
+      - name: Ingest odds — The Odds API (UK book breadth)
+        id: odds_api
+        continue-on-error: true
+        run: node ingestOddsApi.js
+
       - name: Live odds loop (ingest -> compute -> snapshot)
         id: ingest_loop
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.skip_ingest != 'true' }}
@@ -431,6 +451,7 @@ jobs:
           BAD=""
           add () { [ "$2" = "failure" ] && BAD="${BAD}\n- $1"; return 0; }
           add "plan (planDay.js)"                                   "${{ steps.plan.outcome }}"
+          add "odds-api (ingestOddsApi.js)"                          "${{ steps.odds_api.outcome }}"
           add "ingest-loop (ingestOdds + computeValues + snapshot)"  "${{ steps.ingest_loop.outcome }}"
           add "integrity (verifyIntegrity.js)"                       "${{ steps.integrity.outcome }}"
           add "settle-results (fetchResults.js)"                     "${{ steps.results.outcome }}"
