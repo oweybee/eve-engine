@@ -27,7 +27,7 @@ const q = (bookmaker, line, over, under, confirmed_at = fresh) =>
 const base = () => [
   q('pinnacle', 2.5, 1.90, 1.95),
   q('bet365', 2.5, 2.05, 1.80),
-  q('betano', 2.5, 1.88, 1.85),
+  q('skybet', 2.5, 1.88, 1.85),
   q('betvictor', 2.5, 1.87, 1.86),
 ];
 
@@ -67,7 +67,7 @@ test('a price below fair is not a hit', () => {
 test('never compares across lines, never interpolates', () => {
   // Pinnacle only at 2.5; the generous price is at 3.5.
   const rows = [q('pinnacle', 2.5, 1.90, 1.95),
-    q('bet365', 3.5, 3.40, 1.30), q('betano', 3.5, 3.10, 1.32), q('betvictor', 3.5, 3.10, 1.32)];
+    q('bet365', 3.5, 3.40, 1.30), q('skybet', 3.5, 3.10, 1.32), q('betvictor', 3.5, 3.10, 1.32)];
   assert.strictEqual(evaluateFixture(rows, { now: NOW }).length, 0);
 });
 
@@ -101,7 +101,7 @@ test('a stale soft quote does not count toward the three', () => {
 
 test('price at or above 5.0 is not a hit', () => {
   const rows = [q('pinnacle', 4.5, 5.20, 1.17), q('bet365', 4.5, 5.50, 1.14),
-    q('betano', 4.5, 5.0, 1.15), q('betvictor', 4.5, 4.9, 1.15)];
+    q('skybet', 4.5, 5.0, 1.15), q('betvictor', 4.5, 4.9, 1.15)];
   assert.strictEqual(evaluateFixture(rows, { now: NOW }).length, 0);
   assert.strictEqual(THRESHOLDS.MAX_PRICE, 5.0);
 });

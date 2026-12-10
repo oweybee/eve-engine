@@ -358,8 +358,8 @@ test('a non-UK book never sets the best price (Man City v PSG, 14 Oct 2026)', ()
     { bookmaker: 'marathonbet', odds: 2.03 }, { bookmaker: 'betano', odds: 2.07 },
     { bookmaker: 'bet365', odds: 2.00 }, { bookmaker: 'williamhill', odds: 1.95 },
   ]);
-  assert.strictEqual(r.book, 'betano');
-  assert.strictEqual(r.price, 2.07);
+  assert.strictEqual(r.book, 'bet365');  // betano (2.07) is non-UK since 9 Dec 2026
+  assert.strictEqual(r.price, 2.00);
   for (const b of ma.NON_UK_BOOKS) {
     assert.ok(ma.BETTABLE_BOOKS.includes(b), `${b} stays in the panel count`);
     assert.ok(!ma.TAKEABLE_BOOKS.includes(b), `${b} can never be the price`);
@@ -379,6 +379,15 @@ test('The Odds API UK books can set the price; its exchanges never can (9 Dec 20
     { bookmaker: 'bet365', odds: 2.05 },
   ]);
   assert.strictEqual(r.book, 'coral');
+});
+
+test('API-Football Betano is not a UK price; Betano UK is (9 Dec 2026)', () => {
+  assert.ok(!ma.TAKEABLE_BOOKS.includes('betano'), 'betano must never set the price');
+  assert.ok(ma.TAKEABLE_BOOKS.includes('betano_uk'));
+  const r = ma.bestBettablePrice([
+    { bookmaker: 'betano', odds: 2.40 }, { bookmaker: 'betano_uk', odds: 2.10 },
+  ]);
+  assert.strictEqual(r.book, 'betano_uk');
 });
 
 console.log(`\n${failed === 0 ? '✓' : '✗'} market anchor + veto: ${passed} passed, ${failed} failed\n`);
