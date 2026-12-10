@@ -11,9 +11,16 @@ const pages = (d.pages ?? []).map(p => ({ ...p,
     .filter(([, rows]) => rows.length)) })).filter(p => Object.keys(p.lines).length);
 if (pages.length < 4) { console.error(`only ${pages.length} stat pages, need 4`); process.exit(2); }
 const kits = d.kits ?? {};
+const { kitFor } = require('../../lib/discordCards');
+const clubs = [...new Set(pages.flatMap(p => Object.values(p.lines).flat().map(r => r[1])))];
+const grey = clubs.filter(c => kitFor(c, kits[c])[1] === '#303439');
+if (grey.length) {
+  console.error(`no kit colours for: ${grey.join(', ')}. Add {"primary":"rrggbb","number":"rrggbb"} for each to data.kits (shirt, then shorts or trim) from a checked source, and run again.`);
+  process.exit(3);
+}
 fs.mkdirSync(outDir, { recursive: true });
 fs.writeFileSync(path.join(outDir, 'film.json'), JSON.stringify({ kind: 'props-tiktok', data: pages,
   opts: { fixtures: d.fixtures, date, theme, kits } }));
 const tl = timeline(pages);
 fs.writeFileSync(path.join(outDir, 'tl.json'), JSON.stringify(tl));
-console.log(JSON.stringify({ pages: pages.length, duration: tl.duration, clubs: [...new Set(pages.flatMap(p => Object.values(p.lines).flat().map(r => r[1])))].length }));
+console.log(JSON.stringify({ pages: pages.length, duration: tl.duration, clubs: clubs.length }));
