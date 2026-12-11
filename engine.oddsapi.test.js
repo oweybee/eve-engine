@@ -298,4 +298,38 @@ test('short-name variants still resolve (Man City / Manchester City)', () => {
     commence_time: '2026-08-15T14:00:00Z' }), 'm2');
 });
 
+test('full English names resolve to our short ones (Derby County -> Derby)', () => {
+  const { clubKey } = require('./lib/lambdaBoard');
+  const ko = new Date('2026-12-12T15:00:00Z').getTime();
+  const at = '2026-12-12T15:00:00Z';
+  const pairs = [['Derby', 'Bristol City', 'Derby County', 'Bristol City'],
+    ['Preston', 'Middlesbrough', 'Preston North End', 'Middlesbrough'],
+    ['Sheffield Utd', 'Burnley', 'Sheffield United', 'Burnley'],
+    ['Charlton', 'Swansea', 'Charlton Athletic', 'Swansea City'],
+    ['West Ham', 'Bristol City', 'West Ham United', 'Bristol City'],
+    ['Wycombe', 'Plymouth', 'Wycombe Wanderers', 'Plymouth Argyle']];
+  pairs.forEach(([oh, oa, th, ta], i) => {
+    const idx = new Map([[`${clubKey(oh)}|${clubKey(oa)}`, [{ id: `f${i}`, ko }]]]);
+    assert.strictEqual(resolveMatch(idx, { home_team: th, away_team: ta, commence_time: at }), `f${i}`, th);
+  });
+});
+
+test('the fallback refuses when two fixtures share the loose pair', () => {
+  const { clubKey } = require('./lib/lambdaBoard');
+  const ko = new Date('2026-12-12T15:00:00Z').getTime();
+  const idx = new Map([
+    [`${clubKey('Bristol City')}|${clubKey('Oxford')}`, [{ id: 'a', ko }]],
+    [`${clubKey('Bristol Rovers')}|${clubKey('Oxford')}`, [{ id: 'b', ko }]],
+  ]);
+  assert.strictEqual(resolveMatch(idx, { home_team: 'Bristol', away_team: 'Oxford United',
+    commence_time: '2026-12-12T15:00:00Z' }), null);
+  // An exact spelling still wins outright.
+  assert.strictEqual(resolveMatch(idx, { home_team: 'Bristol City', away_team: 'Oxford',
+    commence_time: '2026-12-12T15:00:00Z' }), 'a');
+  // Sheffield Wednesday is never Sheffield United.
+  const idx2 = new Map([[`${clubKey('Sheffield Wednesday')}|${clubKey('Burnley')}`, [{ id: 'w', ko }]]]);
+  assert.strictEqual(resolveMatch(idx2, { home_team: 'Sheffield United', away_team: 'Burnley',
+    commence_time: '2026-12-12T15:00:00Z' }), null);
+});
+
 console.log(`\nodds api tests: ${passed} passed${process.exitCode ? ' (with failures)' : ''}`);

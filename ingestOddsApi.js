@@ -171,18 +171,64 @@ async function countLeagueDays(supabase) {
   };
 }
 
-/** Resolve an Odds API event to one of our match ids (names + kickoff proximity). */
-function resolveMatch(idx, event) {
-  const k = `${clubKey(event.home_team)}|${clubKey(event.away_team)}`;
-  const cands = idx.get(k);
-  if (!cands?.length) return null;
-  const ko = new Date(event.commence_time).getTime();
+/**
+ * THE ODDS API SPELLS ENGLISH CLUBS IN FULL AND OUR FEED DOES NOT (11 Dec 2026).
+ * `teams` carries API-Football's short names (Derby, Preston, Leicester,
+ * Sheffield Utd) and The Odds API sends Derby County, Preston North End,
+ * Leicester City, Sheffield United. The exact key join could never meet them,
+ * so measured over the 2 days to 11 Dec, 16 of 28 Championship and League One
+ * fixtures carried NO price from Sky Bet, Paddy Power, Betfred, Betano UK,
+ * Coral, Ladbrokes or Betway — every UK book this subscription exists to buy.
+ *
+ * This is a FALLBACK, never a looser key: it runs only when the exact join
+ * misses, strips a closed list of club-name tails from the END of each key, and
+ * joins only when exactly ONE fixture in the window has both sides agree. So
+ * Bristol City and Bristol Rovers can still never merge on a shared kickoff:
+ * two candidates is a refusal, the same "silence is the intended failure"
+ * ruling the browser's in-play matcher makes. lib/teamNames refuses to drop
+ * these words for the corpus (Oxford City vs Oxford United); that rule is
+ * about merging two CLUBS, and nothing here merges a club, it only lets one
+ * fixture be found under two spellings of the same pair.
+ */
+const CLUB_TAILS = ['northend', 'wanderers', 'athletic', 'hotspur', 'argyle',
+  'albion', 'county', 'rovers', 'united', 'city', 'town', 'utd'];
+
+function looseKey(key) {
+  let k = String(key ?? '');
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const t of CLUB_TAILS) {
+      if (k.length > t.length + 3 && k.endsWith(t)) { k = k.slice(0, -t.length); changed = true; }
+    }
+  }
+  return k;
+}
+
+function nearest(cands, ko) {
   let best = null;
-  for (const c of cands) {
+  for (const c of cands ?? []) {
     const gap = Math.abs(c.ko - ko);
     if (gap <= MATCH_WINDOW_MIN * 60_000 && (!best || gap < best.gap)) best = { ...c, gap };
   }
-  return best?.id ?? null;
+  return best;
+}
+
+/** Resolve an Odds API event to one of our match ids (names + kickoff proximity). */
+function resolveMatch(idx, event) {
+  const h = clubKey(event.home_team), a = clubKey(event.away_team);
+  const ko = new Date(event.commence_time).getTime();
+  const exact = nearest(idx.get(`${h}|${a}`), ko);
+  if (exact) return exact.id;
+  const lh = looseKey(h), la = looseKey(a);
+  if (!lh || !la) return null;
+  const found = new Set();
+  for (const [key, cands] of idx) {
+    const [kh, ka] = key.split('|');
+    if (looseKey(kh) !== lh || looseKey(ka) !== la) continue;
+    const hit = nearest(cands, ko);
+    if (hit) found.add(hit.id);
+  }
+  return found.size === 1 ? [...found][0] : null;
 }
 
 async function main() {
