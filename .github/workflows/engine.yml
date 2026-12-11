@@ -137,7 +137,7 @@ jobs:
       # a smaller one.
       ODDS_API_KEY:              ${{ secrets.ODDS_API_KEY }}
       ODDS_API_REGIONS:          ${{ vars.ODDS_API_REGIONS || 'uk' }}
-      ODDS_API_MARKETS_PREMATCH: ${{ vars.ODDS_API_MARKETS_PREMATCH || 'h2h,totals' }}
+      ODDS_API_MARKETS_PREMATCH: ${{ vars.ODDS_API_MARKETS_PREMATCH || 'h2h,totals,btts' }}
       ODDS_API_RESERVE:          ${{ vars.ODDS_API_RESERVE || '1000' }}
       ODDS_API_MONTHLY_CREDITS:  ${{ vars.ODDS_API_MONTHLY_CREDITS || '20000' }}
       SHARPNESS_MULTI_BOOK:      ${{ vars.SHARPNESS_MULTI_BOOK  }}

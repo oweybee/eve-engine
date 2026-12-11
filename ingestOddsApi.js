@@ -52,7 +52,7 @@ const INPLAY = process.argv.includes('--inplay');
 const REGIONS = process.env.ODDS_API_REGIONS || 'uk';
 const MARKETS = INPLAY
   ? (process.env.ODDS_API_MARKETS_INPLAY || 'h2h')
-  : (process.env.ODDS_API_MARKETS_PREMATCH || 'h2h,totals');
+  : (process.env.ODDS_API_MARKETS_PREMATCH || 'h2h,totals,btts');
 const RESERVE = parseInt(process.env.ODDS_API_RESERVE || '1000', 10);
 // Monthly pool (not daily) — the pacer divides it across the month's football.
 // Defaults to the 20K plan: a missing variable then under-spends a bigger
