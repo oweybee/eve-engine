@@ -140,6 +140,9 @@ jobs:
       ODDS_API_MARKETS_PREMATCH: ${{ vars.ODDS_API_MARKETS_PREMATCH || 'h2h,totals,btts' }}
       ODDS_API_RESERVE:          ${{ vars.ODDS_API_RESERVE || '1000' }}
       ODDS_API_MONTHLY_CREDITS:  ${{ vars.ODDS_API_MONTHLY_CREDITS || '20000' }}
+      # Day of the month the plan renews (bought 9 Dec 2026). Only the starting
+      # guess: after the first renewal the script reads it off the API's counter.
+      ODDS_API_RESET_DAY:        ${{ vars.ODDS_API_RESET_DAY || '9' }}
       SHARPNESS_MULTI_BOOK:      ${{ vars.SHARPNESS_MULTI_BOOK  }}
       SHARPNESS_SINGLE_BOOK:     ${{ vars.SHARPNESS_SINGLE_BOOK }}
       MULTI_BOOK_THRESHOLD:      ${{ vars.MULTI_BOOK_THRESHOLD  }}

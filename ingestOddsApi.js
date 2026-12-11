@@ -37,7 +37,8 @@ const { pageAll } = require('./lib/pagedRead');
 const {
   httpGetJson, quotaFromHeaders, requestCost, canSpend, mapSportKeys, parseEvent,
 } = require('./lib/oddsApi');
-const { planDailySpend, dailyLedger, withinDailyBudget } = require('./lib/oddsApiBudget');
+const { planDailySpend, dailyLedger, withinDailyBudget,
+        billingCycle, counterRenewed } = require('./lib/oddsApiBudget');
 const { planPolls, leagueKeyIndex } = require('./lib/oddsApiSchedule');
 const { trackedLeagues } = require('./lib/trackedLeagues');
 // The API-Football ingest's change-log machinery, reused rather than restated:
@@ -58,6 +59,9 @@ const RESERVE = parseInt(process.env.ODDS_API_RESERVE || '1000', 10);
 // Defaults to the 20K plan: a missing variable then under-spends a bigger
 // plan instead of overspending a smaller one.
 const ALLOWANCE = parseInt(process.env.ODDS_API_MONTHLY_CREDITS || '20000', 10);
+// Day of the month the plan renews. Learned from the API's own counter after
+// the first renewal (kept in engine_state); this is only the starting guess.
+const RESET_DAY_ENV = Math.min(31, Math.max(1, parseInt(process.env.ODDS_API_RESET_DAY || '1', 10) || 1));
 const INCLUDE_CUPS = process.env.ODDS_API_INCLUDE_CUPS !== 'false';
 // Kickoff horizon for the pre-match sweep — no point pulling next month's games.
 const HORIZON_HOURS = parseFloat(process.env.ODDS_API_HORIZON_HOURS || '72');
@@ -135,21 +139,29 @@ async function loadFixtureIndex(supabase) {
 
 /**
  * Count "league-days" — the real cost driver, since one request covers a whole
- * league. Returns { today, elapsed, total } for the current UTC month:
+ * league. Returns { today, elapsed, total } for the current billing cycle:
  *   today   — tracked leagues with a fixture today (what this run may spend on)
  *   elapsed — league-days already played this month (pacing denominator)
  *   total   — league-days across the whole month (forecast; scheduled + played)
  * Falls back to safe defaults if the fixture calendar is thin.
  */
-async function countLeagueDays(supabase) {
+async function countLeagueDays(supabase, cycle) {
   const now = new Date();
-  const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-  const monthEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
-  const { data, error } = await supabase
-    .from('matches')
-    .select('kickoff_at, league_id')
-    .gte('kickoff_at', monthStart.toISOString())
-    .lt('kickoff_at', monthEnd.toISOString());
+  // The BILLING cycle, not the calendar month: the pool renews on the plan's
+  // own day, so the football it has to cover runs from that day to the next.
+  const monthStart = cycle?.start ?? new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const monthEnd = cycle?.end ?? new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+  // PAGED: a month of fixtures is well over PostgREST's 1,000-row cap, and a
+  // truncated read undercounts the league-days left, which makes the pacer
+  // think there is more money per league-day than there is.
+  let data = null, error = null;
+  try {
+    data = await pageAll(() => supabase
+      .from('matches')
+      .select('id, kickoff_at, league_id')
+      .gte('kickoff_at', monthStart.toISOString())
+      .lt('kickoff_at', monthEnd.toISOString()), 'id', 'oddsApi[league-days]');
+  } catch (e) { error = e; }
   if (error) {
     console.log(`[oddsApi] league-day count failed (${error.message}) — using defaults`);
     return { today: 1, elapsed: null, total: null };
@@ -236,16 +248,43 @@ async function main() {
   const supabase = getClient();
   const quota = await loadQuota(supabase);
   const cost = requestCost(REGIONS, MARKETS);
-  console.log(`[oddsApi] mode=${INPLAY ? 'inplay' : 'prematch'} regions=${REGIONS} ` +
-              `markets=${MARKETS} cost/req=${cost} remaining=${quota.remaining ?? 'unknown'}`);
 
-  if (!canSpend({ remaining: quota.remaining, cost, reserve: RESERVE })) {
+  // FREE catalogue call FIRST. It resolves sport keys, and its headers carry
+  // the account's live counter. Everything below reads that, not the stored
+  // copy: the stored copy is only as fresh as the last PAID call, so a run
+  // that stopped at the reserve would never make another call, never see the
+  // plan renew, and stay stopped for ever.
+  const cat = await httpGetJson(`/v4/sports/?apiKey=${KEY}`);
+  const catQuota = quotaFromHeaders(cat.headers);
+  const live = {
+    remaining: catQuota.remaining ?? quota.remaining ?? null,
+    used: catQuota.used ?? quota.used ?? null,
+  };
+
+  // ── THE BILLING CYCLE ─────────────────────────────────────────────────────
+  // The Odds API renews on the day the plan was bought, not on the 1st. When
+  // the counter goes DOWN between runs, the plan renewed today: remember that
+  // day of the month. Until one renewal has been seen, ODDS_API_RESET_DAY says.
+  let resetDay = quota.resetDay ?? RESET_DAY_ENV;
+  if (counterRenewed(quota.used, catQuota.used)) {
+    resetDay = new Date().getUTCDate();
+    console.log(`[oddsApi] plan renewed today (used ${quota.used} -> ${catQuota.used}); ` +
+                `billing cycle now starts on day ${resetDay}`);
+  }
+  const cycle = billingCycle(new Date(), resetDay);
+  console.log(`[oddsApi] mode=${INPLAY ? 'inplay' : 'prematch'} regions=${REGIONS} ` +
+              `markets=${MARKETS} cost/req=${cost} remaining=${live.remaining ?? 'unknown'} ` +
+              `cycle=${cycle.start.toISOString().slice(0, 10)}..${cycle.end.toISOString().slice(0, 10)}`);
+
+  if (!canSpend({ remaining: live.remaining, cost, reserve: RESERVE })) {
     // NOT the pacer: the ACCOUNT is down to its reserve, so the feed has
     // stopped until the plan renews or is raised. Exit non-zero so the health
     // report names it, rather than a green step over a dead feed — which is
     // exactly how this feed went silent on 10 Oct.
-    console.log(`[oddsApi] GUARD: ${quota.remaining} credits left (reserve ${RESERVE}) — stopping`);
+    console.log(`[oddsApi] GUARD: ${live.remaining} credits left (reserve ${RESERVE}) — stopping`);
     console.log('::error::The Odds API account is at its credit reserve; no UK book prices until it renews or the plan is raised.');
+    await saveQuota(supabase, { ...quota, remaining: live.remaining, used: live.used, resetDay,
+                                checked_at: new Date().toISOString() });
     process.exitCode = 2;
     return;
   }
@@ -254,8 +293,8 @@ async function main() {
   // The pool is MONTHLY, so spend is paced against how much football is left in
   // the month (league-days), not against calendar time. countLeagueDays() reads
   // the real fixture calendar; the plan then caps this run's spend.
-  const cal = await countLeagueDays(supabase);
-  const used = quota.remaining != null ? (ALLOWANCE - quota.remaining) : (quota.used ?? 0);
+  const cal = await countLeagueDays(supabase, cycle);
+  const used = live.remaining != null ? (ALLOWANCE - live.remaining) : (live.used ?? 0);
   const plan = planDailySpend({
     allowance: ALLOWANCE, used, reserve: RESERVE, now: new Date(),
     leagueDaysToday: cal.today, leagueDaysElapsed: cal.elapsed, leagueDaysTotal: cal.total,
@@ -268,6 +307,8 @@ async function main() {
   if (plan.exhausted) {
     console.log('[oddsApi] monthly pool exhausted — stopping');
     console.log('::error::The Odds API monthly pool (ODDS_API_MONTHLY_CREDITS) is spent; no UK book prices until next month or the variable is raised.');
+    await saveQuota(supabase, { ...quota, remaining: live.remaining, used: live.used, resetDay,
+                                checked_at: new Date().toISOString() });
     process.exitCode = 2;
     return;
   }
@@ -279,8 +320,7 @@ async function main() {
   const dailyCeiling = INPLAY ? plan.inplayCredits : plan.prematchCost;
   console.log(`[oddsApi] day ceiling: ${dailyCeiling} credit(s)`);
 
-  // FREE catalogue call → resolve sport keys (a renamed key warns, never silently drops)
-  const cat = await httpGetJson(`/v4/sports/?apiKey=${KEY}`);
+  // Resolve sport keys from the catalogue (a renamed key warns, never silently drops)
   const { map, unmatched, unavailable, renamed, collisions } =
     mapSportKeys(cat.json, { includeCups: INCLUDE_CUPS });
   // Four different silences, named. `0 league(s) resolved` was the whole of
@@ -324,12 +364,11 @@ async function main() {
   }
   const horizonMs = nowMs + HORIZON_HOURS * 3_600_000;
 
-  const catQuota = quotaFromHeaders(cat.headers);
-  let remaining = catQuota.remaining ?? quota.remaining ?? null;
+  let remaining = live.remaining;
 
   // The daily ledger is anchored on the API's own counter, read from the FREE
   // catalogue call above, so it is correct across restarts and concurrent runs.
-  let usedNow = catQuota.used ?? quota.used ?? null;
+  let usedNow = live.used;
   const today = new Date().toISOString().slice(0, 10);
   const ledger = dailyLedger({
     storedDay: quota.day, storedUsedAtDayStart: quota.usedAtDayStart, usedNow, today,
@@ -398,7 +437,7 @@ async function main() {
 
   if (!DRY && polled) await savePolls(supabase, polls);
   await saveQuota(supabase, {
-    remaining, used: usedNow,
+    remaining, used: usedNow, resetDay,
     day: ledger.day, usedAtDayStart: ledger.usedAtDayStart, spent_today: spentToday,
     checked_at: new Date().toISOString(),
   });
