@@ -21,7 +21,7 @@
 const sm            = require('./lib/secondaryMarkets');
 const { beginWatchdog } = require('./lib/watchdog');
 const { bookmakerKey } = require('./lib/bookmakers');
-const { categoryFor, rungFor } = require('./lib/signalTier');
+const { categoryFor, rungFor, withheldLongshot } = require('./lib/signalTier');
 const { scoreSignal, GAP_BASIS } = require('./lib/maxedge');
 const { shinDevig } = require('./lib/devig');
 // The whole module, not just the book list: `gate()` is applied to every
@@ -1009,6 +1009,7 @@ async function insertValueSignals(
 
   const toInsert = [];
   let skippedSamePrice = 0;
+  let withheldLongshots = 0;
   let skippedExisting = 0;
   const unscored = new Map();
 
@@ -1033,6 +1034,7 @@ async function insertValueSignals(
     // at a shifted price is an orthogonal event carried by is_mover.
     const is_mover = lastOdds != null;
     const signal_category = categoryFor({ odds: curOdds, edge: c._edge });
+    if (withheldLongshot({ odds: curOdds, architecture: c.model_architecture })) { withheldLongshots++; continue; }
 
     const { _edge, _odds, _mktReason, _mktBasis, ...signalRow } = c;
     // THE VERDICT, FROZEN AT DETECTION (migration 048's four columns, plus the
@@ -1074,6 +1076,7 @@ async function insertValueSignals(
     `[value_signals] candidates=${candidates.length}` +
     ` skipped_same_price=${skippedSamePrice} skipped_existing=${skippedExisting}` +
     ` skipped_unscored=${[...unscored.values()].reduce((a, b) => a + b, 0)}` +
+    ` withheld_longshots=${withheldLongshots}` +
     ` to_insert=${toInsert.length}`
   );
 
@@ -1177,6 +1180,7 @@ async function insertSecondarySignals(supabase, candidates, phase = 'prematch') 
     // recover them arithmetically. Verified against production on 6 Aug 2026:
     // model_prob and market_prob are numeric(6,4), and prob_gap / model_sigma /
     // mxs / mxs_band all exist.
+    if (withheldLongshot({ odds: c.detected_odds, architecture: c.model_architecture })) continue;
     toInsert.push({
       ...c,
       ...scored,
