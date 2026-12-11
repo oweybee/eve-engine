@@ -298,6 +298,17 @@ test('short-name variants still resolve (Man City / Manchester City)', () => {
     commence_time: '2026-08-15T14:00:00Z' }), 'm2');
 });
 
+test('parseEvent reads BTTS as Yes in home_odds, No in away_odds', () => {
+  const { parseEvent } = require('./lib/oddsApi');
+  const rows = parseEvent({ home_team: 'Derby County', away_team: 'Bristol City', bookmakers: [
+    { key: 'skybet', markets: [{ key: 'btts', outcomes: [{ name: 'Yes', price: 1.8 }, { name: 'No', price: 2.0 }] }] },
+    { key: 'coral', markets: [{ key: 'btts', outcomes: [{ name: 'Yes', price: 1.8 }] }] },
+  ] });
+  assert.strictEqual(rows.length, 1, 'a half-priced market is dropped');
+  assert.deepStrictEqual([rows[0].market, rows[0].market_line, rows[0].home_odds, rows[0].away_odds, rows[0].draw_odds],
+    ['btts', null, 1.8, 2.0, null]);
+});
+
 test('full English names resolve to our short ones (Derby County -> Derby)', () => {
   const { clubKey } = require('./lib/lambdaBoard');
   const ko = new Date('2026-12-12T15:00:00Z').getTime();
