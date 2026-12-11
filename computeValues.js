@@ -21,7 +21,7 @@
 const sm            = require('./lib/secondaryMarkets');
 const { beginWatchdog } = require('./lib/watchdog');
 const { bookmakerKey } = require('./lib/bookmakers');
-const { categoryFor } = require('./lib/signalTier');
+const { categoryFor, rungFor } = require('./lib/signalTier');
 const { scoreSignal, GAP_BASIS } = require('./lib/maxedge');
 const { shinDevig } = require('./lib/devig');
 // The whole module, not just the book list: `gate()` is applied to every
@@ -727,6 +727,60 @@ async function upsertComputedValues(supabase, rows) {
  */
 const MEDIAN_PANEL_MIN_BOOKS = 3;
 
+/**
+ * THE FIRST MOMENT A LEG RATED WATCH OR BETTER (owner, 11 Dec 2026).
+ *
+ * A card's "Flagged HH:MM" reads value_signals, which only holds legs that
+ * pass the publication gate. The boards rate every priced leg, so a WATCH
+ * that fails the gate (a 3.75 draw at a 28% fair chance) had no time at all.
+ * This scores each 1X2 leg exactly as insertValueSignals does (scoreSignal,
+ * then the shared rungFor) and keeps the first time it reached WATCH, EDGE or
+ * PRIME in pick_first_seen (migration 205). Never updated: ignoreDuplicates.
+ *
+ * Exported pure half for the tests; the write is best-effort and can never
+ * fail the run.
+ */
+const FIRST_SEEN_RUNGS = new Set(['WATCH', 'EDGE', 'PRIME']);
+
+function firstSeenRows(rows) {
+  const out = [];
+  for (const row of rows ?? []) {
+    if (!row?.match_id) continue;
+    for (const outcome of ['home', 'draw', 'away']) {
+      const odds = Number(row[`best_${outcome}_odds`]);
+      const edge = row[`${outcome}_edge`];
+      const marketProb = row._mktDevig?.[outcome];
+      if (!(odds > 1) || typeof edge !== 'number' || !Number.isFinite(edge)) continue;
+      if (marketProb == null) continue;
+      const scored = scoreSignal({
+        market: 'h2h', outcome, detected_odds: odds, detected_edge: edge,
+        market_prob: marketProb, model_architecture: row.model_architecture,
+      });
+      const rung = rungFor({ odds, edge, mxs: scored.mxs });
+      if (FIRST_SEEN_RUNGS.has(rung)) {
+        out.push({ match_id: row.match_id, market: 'h2h', market_line: null, outcome });
+      }
+    }
+  }
+  return out;
+}
+
+async function recordFirstSeen(supabase, rows) {
+  const toWrite = firstSeenRows(rows);
+  if (!toWrite.length) return 0;
+  try {
+    const { error } = await supabase
+      .from('pick_first_seen')
+      .upsert(toWrite, { onConflict: 'match_id,market,market_line,outcome', ignoreDuplicates: true });
+    if (error) { console.error('[first-seen] write failed:', error.message); return 0; }
+    console.log(`[first-seen] ${toWrite.length} leg(s) at WATCH or better this run (new ones kept, old ones untouched)`);
+    return toWrite.length;
+  } catch (err) {
+    console.error('[first-seen] write failed:', err.message);
+    return 0;
+  }
+}
+
 function median(xs) {
   const s = [...xs].sort((a, b) => a - b);
   const m = Math.floor(s.length / 2);
@@ -1328,6 +1382,7 @@ async function main() {
   }
 
   await upsertComputedValues(supabase, computedRows);
+  await recordFirstSeen(supabase, computedRows);
 
   if (valueRows.length) {
     await insertValueSignals(supabase, valueRows);
@@ -1372,6 +1427,8 @@ module.exports = {
   computeConsensus,
   computeMatch,
   upsertComputedValues,
+  firstSeenRows,
+  recordFirstSeen,
   insertValueSignals,
   unscoredReason,
   SCORE_REQUIRED,
