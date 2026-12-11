@@ -69,7 +69,7 @@ const {
   signalPost, resultPost, weeklyRecordPost, threadName, ComposeRefusal,
 } = require('./lib/discordCompose');
 const { postWebhook, postWebhookFiles, deleteWebhookMessage, channelEnabled } = require('./lib/discordClient');
-const { trendsPost, trendSections, playersPost, playerSections, PLAYER_MARKETS, moversPost, moverRows, edgePost, edgeFinding } = require('./lib/discordDigest');
+const { trendsPost, trendSections, playersPost, playerSections, applyAvailability, availKey, PLAYER_MARKETS, moversPost, moverRows, edgePost, edgeFinding } = require('./lib/discordDigest');
 const { trendsCard, playersCard, moversCard, edgeCard } = require('./lib/discordCards');
 const { edgeSummary, divisionLabel } = require('./lib/edgeTable');
 const { pageAll, inChunks } = require('./lib/pagedRead');
@@ -303,6 +303,28 @@ async function runTrends(supabase) {
     () => trendsCard(trendSections(fixtures, history)));
 }
 
+/**
+ * Team news for the players about to be posted: player_availability() for
+ * each (match, player) pair, and when the injury list for those fixtures was
+ * last written. A failed read throws rather than posting unchecked players.
+ */
+async function teamNews(supabase, rows) {
+  const pairs = [...new Map(rows.filter(r => r.match_id && r.player_id != null)
+    .map(r => [availKey(r.match_id, r.player_id), r])).values()];
+  const availability = new Map();
+  if (!pairs.length) return { availability, checkedAt: null };
+  const { data, error } = await supabase.rpc('player_availability', {
+    p_match_ids: pairs.map(r => r.match_id), p_player_ids: pairs.map(r => r.player_id),
+  });
+  if (error) throw new Error(`player_availability: ${error.message}`);
+  for (const a of data ?? []) availability.set(availKey(a.match_id, a.player_id), { status: a.status, reason: a.reason });
+  const matchIds = [...new Set(pairs.map(r => r.match_id))];
+  const { data: fresh, error: fErr } = await supabase.from('player_injuries')
+    .select('fetched_at').in('match_id', matchIds).order('fetched_at', { ascending: false }).limit(1);
+  if (fErr) throw new Error(`player_injuries: ${fErr.message}`);
+  return { availability, checkedAt: fresh?.[0]?.fetched_at ?? null };
+}
+
 async function runPlayers(supabase) {
   // player_rail treats the service role as paid (migration 168), so this is
   // the whole next-24h slate. Settled appearances only, no prices.
@@ -316,8 +338,12 @@ async function runPlayers(supabase) {
   }
   const counts = Object.entries(rowsByStat).map(([k, v]) => `${k}=${v.length}`).join(' ');
   console.log(`[postToDiscord] players: ${counts}`);
-  return postDigest(playersPost(rowsByStat), process.env.DISCORD_WEBHOOK_HITRATES, 'players',
-    () => playersCard(playerSections(rowsByStat)));
+  const news = await teamNews(supabase, Object.values(rowsByStat).flat());
+  const { rowsByStat: fit, dropped } = applyAvailability(rowsByStat, news.availability);
+  for (const d of dropped) console.log(`[postToDiscord] players: left off ${d.name} (${d.status}${d.reason ? `, ${d.reason}` : ''})`);
+  console.log(`[postToDiscord] players: injury list checked ${news.checkedAt ?? 'never'} for this slate`);
+  return postDigest(playersPost(fit), process.env.DISCORD_WEBHOOK_HITRATES, 'players',
+    () => playersCard(playerSections(fit), { checkedAt: news.checkedAt }));
 }
 
 async function runMovers(supabase) {

@@ -285,6 +285,36 @@ t('a cards result falls back to yellow + red, and goals markets add nothing', ()
   assert.ok(!goals.some(x => /^Total /.test(x.name)));
 });
 
+// Team news: an injured or unselected player is never posted (owner, 10 Dec 2026).
+t('applyAvailability drops out and not_in_squad, marks a doubt, leaves the rest', () => {
+  const { applyAvailability, availKey, playerSections } = require('./lib/discordDigest');
+  const row = (pid, name) => ({ match_id: 'm1', player_id: pid, player_name: name, team_name: 'A', opponent: 'B',
+    kickoff_at: '2026-12-10T20:00:00Z', hits: 9, games: 10, run: [true, true, true, true, true, true, true, true, true, false] });
+  const rows = { sot1: [row(1, 'Out'), row(2, 'Doubt'), row(3, 'Fit'), row(4, 'Dropped'), row(5, 'Starts')] };
+  const av = new Map([
+    [availKey('m1', 1), { status: 'out', reason: 'Knee Injury' }],
+    [availKey('m1', 2), { status: 'doubt', reason: 'Muscle Injury' }],
+    [availKey('m1', 4), { status: 'not_in_squad', reason: null }],
+    [availKey('m1', 5), { status: 'starting', reason: null }],
+  ]);
+  const { rowsByStat, dropped } = applyAvailability(rows, av);
+  const names = rowsByStat.sot1.map(r => r.player_name);
+  assert.deepStrictEqual(names, ['Doubt', 'Fit', 'Starts']);
+  assert.deepStrictEqual(dropped.map(d => d.name).sort(), ['Dropped', 'Out']);
+  const list = playerSections(rowsByStat, { per: 10 })[0].list;
+  assert.strictEqual(list.find(p => p.name === 'Doubt').status, 'doubt');
+  assert.strictEqual(list.find(p => p.name === 'Fit').status, null);
+});
+
+t('no availability map means nothing is dropped, and nothing is invented', () => {
+  const { applyAvailability } = require('./lib/discordDigest');
+  const rows = { ga: [{ match_id: 'm', player_id: 9, player_name: 'X' }] };
+  const { rowsByStat, dropped } = applyAvailability(rows, new Map());
+  assert.strictEqual(rowsByStat.ga.length, 1);
+  assert.strictEqual(dropped.length, 0);
+  assert.strictEqual(rowsByStat.ga[0].availability, undefined);
+});
+
 // Image cards: async, so they run after the sync checks.
 (async () => {
   const { trendsCard, moversCard } = require('./lib/discordCards');
