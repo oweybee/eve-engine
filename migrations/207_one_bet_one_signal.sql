@@ -85,12 +85,12 @@ begin
   select id into v_match from public.matches where kickoff_at > now() + interval '30 days' order by kickoff_at limit 1;
   if v_match is null then raise notice '[207] no far fixture to probe, skipped'; return; end if;
   begin
-    insert into public.value_signals (match_id, market, outcome, market_line, detected_odds, detected_edge, model_architecture, phase)
-      values (v_match, 'dnb', 'dnb_home', null, 2.10, 0.05, 'MARKET_ANCHORED', 'prematch');
-    insert into public.value_signals (match_id, market, outcome, market_line, detected_odds, detected_edge, model_architecture, phase)
-      values (v_match, 'ah', 'ah_home', 0, 2.10, 0.05, 'MARKET_ANCHORED', 'prematch');
-    insert into public.value_signals (match_id, market, outcome, market_line, detected_odds, detected_edge, model_architecture, phase)
-      values (v_match, 'ah', 'ah_home', -1, 3.10, 0.05, 'MARKET_ANCHORED', 'prematch');
+    insert into public.value_signals (match_id, market, outcome, market_line, detected_odds, detected_edge, model_architecture, phase, signal_category)
+      values (v_match, 'dnb', 'dnb_home', null, 2.10, 0.05, 'MARKET_ANCHORED', 'prematch', 'value');
+    insert into public.value_signals (match_id, market, outcome, market_line, detected_odds, detected_edge, model_architecture, phase, signal_category)
+      values (v_match, 'ah', 'ah_home', 0, 2.10, 0.05, 'MARKET_ANCHORED', 'prematch', 'value');
+    insert into public.value_signals (match_id, market, outcome, market_line, detected_odds, detected_edge, model_architecture, phase, signal_category)
+      values (v_match, 'ah', 'ah_home', -1, 3.10, 0.05, 'MARKET_ANCHORED', 'prematch', 'value');
     select count(*) into v_n from public.value_signals where match_id = v_match and market in ('dnb','ah');
     if v_n <> 2 then raise exception '[207] expected 2 rows (dnb kept, ah 0 dropped, ah -1 kept), got %', v_n; end if;
     raise exception 'rollback_probe';
