@@ -32,9 +32,9 @@ t('fair price inverts edge = p·odds − 1', () => {
 });
 
 t('signal embed links to the match page, not the movers board', () => {
-  assert.strictEqual(signalPost({ ...base, match_id: 1234 }, 'PRIME').embeds[0].url, 'https://maxedge.live/match/1234');
-  assert.strictEqual(signalPost({ ...base, match_id: 99 }, 'EDGE').embeds[0].url, 'https://maxedge.live/match/99');
-  assert.strictEqual(signalPost(base, 'PRIME').embeds[0].url, 'https://maxedge.live/fixtures');
+  assert.strictEqual(signalPost({ ...base, match_id: 1234 }, 'PRIME').embeds[0].url, 'https://maxedge.live/match/1234?utm_source=discord&utm_medium=organic&utm_campaign=signal');
+  assert.strictEqual(signalPost({ ...base, match_id: 99 }, 'EDGE').embeds[0].url, 'https://maxedge.live/match/99?utm_source=discord&utm_medium=organic&utm_campaign=signal');
+  assert.strictEqual(signalPost(base, 'PRIME').embeds[0].url, 'https://maxedge.live/fixtures?utm_source=discord&utm_medium=organic&utm_campaign=signal');
   assert(!all(signalPost({ ...base, match_id: 1 }, 'PRIME')).includes('/market-pulse'));
 });
 

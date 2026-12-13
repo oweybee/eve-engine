@@ -54,7 +54,7 @@ t('a post carries the score, the clock and the flag sentence, and links the matc
   assert(e.description.includes('Arsenal 0–1 Chelsea'));
   assert(e.description.includes("34'"));
   assert(e.description.includes('R. James sent off'));
-  assert.strictEqual(e.url, `https://maxedge.live/match/${m.id}`);
+  assert.strictEqual(e.url, `https://maxedge.live/match/${m.id}?utm_source=discord&utm_medium=organic&utm_campaign=inplay-flag`);
   assert(e.footer.text.includes('18+'));
   assert(e.footer.text.includes('not tips'));
   assert.deepStrictEqual(p.allowed_mentions, { parse: [] });
