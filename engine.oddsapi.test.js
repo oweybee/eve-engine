@@ -343,4 +343,25 @@ test('the fallback refuses when two fixtures share the loose pair', () => {
     commence_time: '2026-12-12T15:00:00Z' }), null);
 });
 
+
+test('bulk markets: btts is dropped, never sent (it 422s every league, 11-17 Dec 2026)', () => {
+  const { bulkMarkets } = require('./lib/oddsApi');
+  assert.deepStrictEqual(bulkMarkets('h2h,totals,btts'), { markets: 'h2h,totals', dropped: ['btts'] });
+  assert.deepStrictEqual(bulkMarkets(' h2h , totals '), { markets: 'h2h,totals', dropped: [] });
+  assert.deepStrictEqual(bulkMarkets('btts'), { markets: '', dropped: ['btts'] });
+});
+
+test('every default pre-match market is one the bulk endpoint accepts', () => {
+  const fs = require('fs');
+  const { BULK_MARKETS } = require('./lib/oddsApi');
+  const sources = [fs.readFileSync('./.github/workflows/engine.yml', 'utf8'),
+                   fs.readFileSync('./ingestOddsApi.js', 'utf8'),
+                   fs.readFileSync('./lib/oddsApiBudget.js', 'utf8')].join('\n');
+  const found = [...sources.matchAll(/(?:MARKETS_PREMATCH[^\n]*?\|\|\s*|marketsPrematch\s*=\s*)'([^']+)'/g)].map((m) => m[1]);
+  assert.ok(found.length >= 3, `expected the three defaults, found ${found.length}`);
+  for (const list of found) for (const m of list.split(',')) {
+    assert.ok(BULK_MARKETS.includes(m.trim()), `default market "${m}" is not offered by the bulk endpoint`);
+  }
+});
+
 console.log(`\nodds api tests: ${passed} passed${process.exitCode ? ' (with failures)' : ''}`);

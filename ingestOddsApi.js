@@ -50,9 +50,13 @@ const DRY = process.argv.includes('--dry-run');
 const INPLAY = process.argv.includes('--inplay');
 
 const REGIONS = process.env.ODDS_API_REGIONS || 'uk';
-const MARKETS = INPLAY
+const REQUESTED_MARKETS = INPLAY
   ? (process.env.ODDS_API_MARKETS_INPLAY || 'h2h')
-  : (process.env.ODDS_API_MARKETS_PREMATCH || 'h2h,totals,btts');
+  : (process.env.ODDS_API_MARKETS_PREMATCH || 'h2h,totals');
+// Only markets the bulk endpoint accepts. One it refuses 422s every league
+// (11-17 Dec 2026: btts), so a bad variable must degrade, never blank the feed.
+const { markets: MARKETS, dropped: DROPPED_MARKETS } =
+  require('./lib/oddsApi').bulkMarkets(REQUESTED_MARKETS);
 const RESERVE = parseInt(process.env.ODDS_API_RESERVE || '1000', 10);
 // Monthly pool (not daily) — the pacer divides it across the month's football.
 // Defaults to the 20K plan: a missing variable then under-spends a bigger
@@ -235,6 +239,11 @@ async function main() {
   if (!KEY) { console.log('[oddsApi] ODDS_API_KEY not set — skipping'); return; }
   const supabase = getClient();
   const quota = await loadQuota(supabase);
+  if (DROPPED_MARKETS.length) {
+    console.log(`::warning::[oddsApi] the bulk odds endpoint does not offer ${DROPPED_MARKETS.join(', ')} — ` +
+                `left out so the other markets still load (requested: ${REQUESTED_MARKETS})`);
+  }
+  if (!MARKETS) { console.log('::error::[oddsApi] no requestable markets left — skipping'); process.exitCode = 2; return; }
   const cost = requestCost(REGIONS, MARKETS);
   console.log(`[oddsApi] mode=${INPLAY ? 'inplay' : 'prematch'} regions=${REGIONS} ` +
               `markets=${MARKETS} cost/req=${cost} remaining=${quota.remaining ?? 'unknown'}`);
@@ -355,7 +364,9 @@ async function main() {
         `&markets=${MARKETS}&oddsFormat=decimal`);
     } catch (e) {
       console.log(`  warn ${corpusKey}: ${e.message}`);
-      if (/quota|401/i.test(e.message)) {
+      // A 422 on markets or regions fails EVERY league identically, so it is a
+      // configuration fault, not one league's bad luck: say so loudly and stop.
+      if (/quota|401|422/i.test(e.message)) {
         console.log(`::error::The Odds API refused the sweep: ${e.message}`);
         process.exitCode = 2;
         break;
