@@ -364,4 +364,65 @@ test('every default pre-match market is one the bulk endpoint accepts', () => {
   }
 });
 
+
+test('per-match: parses BTTS, DNB, double chance, corners and cards into the stored shapes', () => {
+  const { parseEventMarkets, eventCost } = require('./lib/oddsApiEvents');
+  const ev = { home_team: 'Arsenal', away_team: 'Chelsea', bookmakers: [
+    { key: 'skybet', markets: [
+      { key: 'btts', outcomes: [{ name: 'Yes', price: 1.8 }, { name: 'No', price: 2.0 }] },
+      { key: 'draw_no_bet', outcomes: [{ name: 'Arsenal', price: 1.6 }, { name: 'Chelsea', price: 2.3 }] },
+      { key: 'double_chance', outcomes: [{ name: 'Arsenal/Draw', price: 1.2 }, { name: 'Arsenal/Chelsea', price: 1.3 },
+                                          { name: 'Draw/Chelsea', price: 1.9 }] },
+      { key: 'alternate_totals_corners', outcomes: [
+        { name: 'Over', point: 9.5, price: 1.9 }, { name: 'Under', point: 9.5, price: 1.85 },
+        { name: 'Over', point: 10.25, price: 2.1 }, { name: 'Under', point: 10.25, price: 1.7 },   // quarter line: dropped
+        { name: 'Over', point: 4.5, price: 1.1 }, { name: 'Under', point: 4.5, price: 6.0 },        // out of range: dropped
+        { name: 'Over', point: 11.5, price: 2.6 } ] },                                              // one side: dropped
+      { key: 'alternate_totals_cards', outcomes: [{ name: 'Over', point: 4.5, price: 1.95 }, { name: 'Under', point: 4.5, price: 1.8 }] },
+    ] },
+  ] };
+  const { odds, extra } = parseEventMarkets(ev);
+  assert.deepStrictEqual(odds, [{ bookmaker: 'skybet', market: 'btts', market_line: null, home_odds: 1.8, draw_odds: null, away_odds: 2.0 }]);
+  const by = m => extra.filter(r => r.market === m);
+  assert.deepStrictEqual(by('dnb').map(r => [r.home_odds, r.away_odds]), [[1.6, 2.3]]);
+  assert.deepStrictEqual(by('dc').map(r => [r.home_odds, r.draw_odds, r.away_odds]), [[1.2, 1.3, 1.9]], 'home=1X, draw=12, away=X2');
+  assert.deepStrictEqual(by('corners').map(r => [r.market_line, r.home_odds, r.away_odds]), [[9.5, 1.9, 1.85]]);
+  assert.deepStrictEqual(by('cards').map(r => [r.market_line, r.home_odds, r.away_odds]), [[4.5, 1.95, 1.8]]);
+  assert.strictEqual(eventCost(ev, 'uk'), 5, 'one credit per market returned');
+});
+
+test('per-match: double chance written in "or" form still maps; an unknown side is refused', () => {
+  const { parseEventMarkets } = require('./lib/oddsApiEvents');
+  const mk = names => ({ home_team: 'Arsenal', away_team: 'Chelsea', bookmakers: [{ key: 'coral', markets: [
+    { key: 'double_chance', outcomes: names.map(([n, p]) => ({ name: n, price: p })) }] }] });
+  assert.strictEqual(parseEventMarkets(mk([['Arsenal or Draw', 1.2], ['Arsenal or Chelsea', 1.3], ['Draw or Chelsea', 1.9]])).extra.length, 1);
+  assert.strictEqual(parseEventMarkets(mk([['Arsenal/Draw', 1.2], ['Arsenal/Spurs', 1.3], ['Draw/Chelsea', 1.9]])).extra.length, 0);
+});
+
+test('per-match: only fixtures inside 24h, twice at most, soonest first', () => {
+  const { planEventPolls } = require('./lib/oddsApiEvents');
+  const now = Date.parse('2026-12-17T07:00:00Z');
+  const at = h => new Date(now + h * 3_600_000).toISOString();
+  const events = [
+    { id: 'far', sportKey: 's', matchId: 'm1', commence: at(30) },
+    { id: 'tonight', sportKey: 's', matchId: 'm2', commence: at(13) },
+    { id: 'soon', sportKey: 's', matchId: 'm3', commence: at(2) },
+    { id: 'gone', sportKey: 's', matchId: 'm4', commence: at(-1) },
+    { id: 'nomatch', sportKey: 's', matchId: null, commence: at(5) },
+  ];
+  assert.deepStrictEqual(planEventPolls({ events, now }).map(e => e.id), ['soon', 'tonight']);
+  // tonight polled 2h ago: not again until it is inside 3h
+  assert.deepStrictEqual(planEventPolls({ events, now, lastPolled: { tonight: at(-2) } }).map(e => e.id), ['soon']);
+  // soon polled 1h ago (inside its 3h interval): skipped; polled 4h ago: due again
+  assert.deepStrictEqual(planEventPolls({ events, now, lastPolled: { soon: at(-1), tonight: at(-1) } }).map(e => e.id), []);
+  assert.deepStrictEqual(planEventPolls({ events, now, lastPolled: { soon: at(-4), tonight: at(-1) } }).map(e => e.id), ['soon']);
+});
+
+test('per-match markets never go to the bulk endpoint', () => {
+  const { EVENT_MARKETS } = require('./lib/oddsApiEvents');
+  const { BULK_MARKETS, bulkMarkets } = require('./lib/oddsApi');
+  for (const m of EVENT_MARKETS) assert.ok(!BULK_MARKETS.includes(m), `${m} is a bulk market`);
+  assert.strictEqual(bulkMarkets(EVENT_MARKETS.join(',')).markets, '');
+});
+
 console.log(`\nodds api tests: ${passed} passed${process.exitCode ? ' (with failures)' : ''}`);

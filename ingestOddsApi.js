@@ -40,6 +40,7 @@ const {
 const { planDailySpend, dailyLedger, withinDailyBudget } = require('./lib/oddsApiBudget');
 const { planPolls, leagueKeyIndex } = require('./lib/oddsApiSchedule');
 const { trackedLeagues } = require('./lib/trackedLeagues');
+const { eventMarkets, planEventPolls, prunePolls, parseEventMarkets, eventCost } = require('./lib/oddsApiEvents');
 // The API-Football ingest's change-log machinery, reused rather than restated:
 // `odds` is a price-CHANGE log, and a second writer that inserted every quote
 // on every poll would turn it back into the 466k-rows-a-day noise of 10 Oct.
@@ -57,6 +58,13 @@ const REQUESTED_MARKETS = INPLAY
 // (11-17 Dec 2026: btts), so a bad variable must degrade, never blank the feed.
 const { markets: MARKETS, dropped: DROPPED_MARKETS } =
   require('./lib/oddsApi').bulkMarkets(REQUESTED_MARKETS);
+// Per-match markets (BTTS, draw no bet, double chance, corners, cards). Set
+// ODDS_API_EVENTS=off to stop them; ODDS_API_EVENT_SHARE is the most of the
+// day's ceiling they may take, so the h2h/totals sweep is never starved.
+const EVENTS_ON = !INPLAY && process.env.ODDS_API_EVENTS !== 'off';
+const EVENT_MARKETS = eventMarkets(process.env.ODDS_API_MARKETS_EVENT);
+const EVENT_SHARE = Math.min(1, Math.max(0, parseFloat(process.env.ODDS_API_EVENT_SHARE || '0.5')));
+const EVENTS_PER_RUN = parseInt(process.env.ODDS_API_EVENTS_PER_RUN || '12', 10);
 const RESERVE = parseInt(process.env.ODDS_API_RESERVE || '1000', 10);
 // Monthly pool (not daily) — the pacer divides it across the month's football.
 // Defaults to the 20K plan: a missing variable then under-spends a bigger
@@ -85,6 +93,15 @@ async function savePolls(supabase, polls) {
             { onConflict: 'key' });
   // Non-fatal, but loud: a lost clock means the next run re-polls everything due.
   if (error) console.log(`[oddsApi] warn: poll clock not saved (${error.message})`);
+}
+async function loadState(supabase, key) {
+  const { data } = await supabase.from('engine_state').select('value').eq('key', key).maybeSingle();
+  try { return data?.value ? JSON.parse(data.value) : {}; } catch { return {}; }
+}
+async function saveState(supabase, key, value) {
+  const { error } = await supabase.from('engine_state')
+    .upsert({ key, value: JSON.stringify(value), updated_at: new Date().toISOString() }, { onConflict: 'key' });
+  if (error) console.log(`[oddsApi] warn: ${key} not saved (${error.message})`);
 }
 async function saveQuota(supabase, q) {
   await supabase.from('engine_state')
@@ -347,6 +364,7 @@ async function main() {
   console.log(`[oddsApi] spent today: ${spentToday ?? 'unknown'} of ${dailyCeiling} credit(s)`);
 
   const rows = [];
+  const seenEvents = [];
   let matched = 0, unmatchedEv = 0, polled = 0, skippedGuard = 0, stoppedOnDaily = false;
 
   for (const { corpusKey, sportKey } of due) {
@@ -393,7 +411,63 @@ async function main() {
       const matchId = resolveMatch(idx, ev);
       if (!matchId) { unmatchedEv++; continue; }
       matched++;
+      seenEvents.push({ id: ev.id, sportKey, commence: ev.commence_time, matchId });
       for (const r of parseEvent(ev)) rows.push({ ...r, match_id: matchId });
+    }
+  }
+
+  // ── PER-MATCH MARKETS ─────────────────────────────────────────────────────
+  // After the sweep, so h2h/totals always get first call on the day's credits.
+  let extraRows = [];
+  if (EVENTS_ON) {
+    const evState = await loadState(supabase, 'odds_api_events');
+    const known = new Map(Object.entries(evState.events ?? {}));
+    for (const e of seenEvents) known.set(e.id, e);
+    const live = [...known.values()].filter(e => Date.parse(e.commence ?? '') > nowMs);
+    const evPolls = prunePolls(evState.polls, new Set(live.map(e => e.id)));
+    const evDay = evState.day === today ? evState : { day: today, spent: 0 };
+    const evCeiling = Math.floor(dailyCeiling * EVENT_SHARE);
+    const plan = planEventPolls({ events: live, lastPolled: evPolls, now: nowMs });
+    const worst = requestCost(REGIONS, EVENT_MARKETS);
+    let asked = 0, evSpent = 0, evRows = 0;
+    for (const ev of plan) {
+      if (asked >= EVENTS_PER_RUN) break;
+      if ((evDay.spent ?? 0) + evSpent + worst > evCeiling) break;
+      if (!withinDailyBudget({ spentToday, cost: worst, ceiling: dailyCeiling })) break;
+      if (!canSpend({ remaining, cost: worst, reserve: RESERVE })) break;
+      let res;
+      try {
+        res = await httpGetJson(`/v4/sports/${ev.sportKey}/events/${ev.id}/odds/?apiKey=${KEY}` +
+          `&regions=${REGIONS}&markets=${EVENT_MARKETS}&oddsFormat=decimal`);
+      } catch (e) {
+        console.log(`  warn event ${ev.id}: ${e.message}`);
+        if (/quota|401|422/i.test(e.message)) {
+          console.log(`::error::The Odds API refused the per-match request: ${e.message}`);
+          process.exitCode = 2;
+          break;
+        }
+        if (/404/.test(e.message)) evPolls[ev.id] = new Date().toISOString();   // event gone: do not ask again
+        continue;
+      }
+      asked++;
+      evPolls[ev.id] = new Date().toISOString();
+      const q = quotaFromHeaders(res.headers);
+      const spent = q.lastCost ?? eventCost(res.json, REGIONS);
+      evSpent += spent;
+      if (q.remaining != null) remaining = q.remaining;
+      if (q.used != null) usedNow = q.used; else if (usedNow != null) usedNow += spent;
+      if (spentToday != null) spentToday += spent;
+      const { odds, extra } = parseEventMarkets(res.json);
+      for (const r of odds) rows.push({ ...r, match_id: ev.matchId, fetched_at: new Date().toISOString() });
+      for (const r of extra) extraRows.push({ ...r, match_id: ev.matchId });
+      evRows += odds.length + extra.length;
+    }
+    console.log(`[oddsApi] per-match: ${plan.length} due, ${asked} asked, ${evSpent} credit(s) ` +
+                `(${(evDay.spent ?? 0) + evSpent}/${evCeiling} today), ${evRows} quote(s)`);
+    if (!DRY) {
+      const keep = Object.fromEntries(live.map(e => [e.id, e]));
+      await saveState(supabase, 'odds_api_events',
+        { events: keep, polls: evPolls, day: today, spent: (evDay.spent ?? 0) + evSpent });
     }
   }
 
@@ -414,9 +488,13 @@ async function main() {
     checked_at: new Date().toISOString(),
   });
 
-  if (!rows.length) return;
-  if (DRY) { console.log(JSON.stringify(rows.slice(0, 5), null, 2)); return; }
-  await writeRows(supabase, rows);
+  if (DRY) {
+    if (rows.length) console.log(JSON.stringify(rows.slice(0, 5), null, 2));
+    if (extraRows.length) console.log(JSON.stringify(extraRows.slice(0, 5), null, 2));
+    return;
+  }
+  if (rows.length) await writeRows(supabase, rows);
+  if (extraRows.length) await writeExtraRows(supabase, extraRows);
 }
 
 /**
@@ -464,6 +542,30 @@ async function writeRows(supabase, rows) {
               `${rows.length - inserted - failed} unchanged, ${conf.written} confirmed fresh` +
               (failed ? `, ${failed} FAILED` : ''));
   if (failed) throw new Error(`oddsApi[insert]: ${failed} row(s) failed`);
+}
+
+/**
+ * Per-match extras into odds_extra / odds_extra_latest through the same RPC
+ * the API-Football refresh uses, so both feeds share one change log.
+ */
+async function writeExtraRows(supabase, rows) {
+  const byMatch = new Map();
+  for (const { match_id, ...r } of rows) {
+    const list = byMatch.get(match_id) ?? [];
+    list.push(r);
+    byMatch.set(match_id, list);
+  }
+  const at = new Date().toISOString();
+  let written = 0, changed = 0, failed = 0;
+  for (const [matchId, list] of byMatch) {
+    const { data, error } = await supabase.rpc('ingest_fixture_odds_extra',
+      { p_match_id: matchId, p_rows: list, p_fetched_at: at });
+    if (error) { failed++; console.log(`  [error] odds_extra ${matchId}: ${error.message}`); continue; }
+    written += data?.written ?? 0; changed += data?.changed ?? 0;
+  }
+  console.log(`[oddsApi] extras: ${rows.length} quote(s), ${changed} moved, ${written} confirmed fresh` +
+              (failed ? `, ${failed} match(es) FAILED` : ''));
+  if (failed) throw new Error(`oddsApi[extras]: ${failed} match(es) failed`);
 }
 
 if (require.main === module) {
