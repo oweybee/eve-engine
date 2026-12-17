@@ -131,6 +131,8 @@ async function loadFixtureIndex(supabase) {
     .gte('kickoff_at', from)
     .lte('kickoff_at', to), 'id', 'oddsApi[matches]');
   const idx = new Map();
+  // league `name|country` → its fixtures, for the same-league fallback in resolveMatch.
+  const byLeague = new Map();
   // Soonest upcoming kickoff per league (`name|country`), for the scheduler.
   // Live fixtures are kept separately: in-play mode polls a league because a
   // game in it is under way, not because one is about to start.
@@ -150,8 +152,13 @@ async function loadFixtureIndex(supabase) {
     const list = idx.get(`${h}|${a}`) ?? [];
     list.push({ id: m.id, ko: new Date(m.kickoff_at).getTime() });
     idx.set(`${h}|${a}`, list);
+    if (lk) {
+      const ll = byLeague.get(lk) ?? [];
+      ll.push({ id: m.id, ko: new Date(m.kickoff_at).getTime(), h, a });
+      byLeague.set(lk, ll);
+    }
   }
-  return { idx, soonestByLeague, liveLeagues };
+  return { idx, soonestByLeague, liveLeagues, byLeague };
 }
 
 /**
@@ -235,7 +242,7 @@ function nearest(cands, ko) {
 }
 
 /** Resolve an Odds API event to one of our match ids (names + kickoff proximity). */
-function resolveMatch(idx, event) {
+function resolveMatch(idx, event, league = null) {
   const h = clubKey(event.home_team), a = clubKey(event.away_team);
   const ko = new Date(event.commence_time).getTime();
   const exact = nearest(idx.get(`${h}|${a}`), ko);
@@ -249,7 +256,51 @@ function resolveMatch(idx, event) {
     const hit = nearest(cands, ko);
     if (hit) found.add(hit.id);
   }
-  return found.size === 1 ? [...found][0] : null;
+  if (found.size === 1) return [...found][0];
+  if (found.size > 1) return null;
+  return leagueSlotMatch(league, event, h, a, ko);
+}
+
+/** Bigram overlap of two keys, 0..1. */
+function dice(x, y) {
+  if (!x || !y) return 0;
+  if (x === y) return 1;
+  const grams = k => { const m = new Map(); for (let i = 0; i < k.length - 1; i++) { const g = k.slice(i, i + 2); m.set(g, (m.get(g) ?? 0) + 1); } return m; };
+  const gx = grams(x), gy = grams(y);
+  let both = 0;
+  for (const [g, n] of gx) both += Math.min(n, gy.get(g) ?? 0);
+  const total = Math.max(1, x.length - 1) + Math.max(1, y.length - 1);
+  return (2 * both) / total;
+}
+
+/** Same club, by any of the spellings we can tell apart without a table. */
+function sameClub(x, y) {
+  if (!x || !y) return false;
+  if (x === y || looseKey(x) === looseKey(y)) return true;
+  if (dice(x, y) >= 0.7) return true;
+  const [s, l] = x.length <= y.length ? [x, y] : [y, x];
+  return s.length >= 5 && l.startsWith(s);
+}
+
+/**
+ * THE SAME-LEAGUE FALLBACK (17 Dec 2026). The feed and API-Football spell
+ * clubs differently often enough (Brighton and Hove Albion / Brighton, Red
+ * Star Belgrade / FK Crvena Zvezda, Hearts / Heart Of Midlothian) that 37 of
+ * 122 events in one sweep went unmatched and were paid for and thrown away.
+ *
+ * Inside ONE league, within the kickoff window, a club cannot be in two
+ * fixtures. So if exactly one of that league's fixtures in the window has
+ * the same club on the same side for either team, it is this event. Both
+ * sides are tested in their own orientation, and two candidates is a refusal.
+ */
+function leagueSlotMatch(league, event, h, a, ko) {
+  if (!league?.length) return null;
+  const hits = new Set();
+  for (const f of league) {
+    if (Math.abs(f.ko - ko) > MATCH_WINDOW_MIN * 60_000) continue;
+    if (sameClub(f.h, h) || sameClub(f.a, a)) hits.add(f.id);
+  }
+  return hits.size === 1 ? [...hits][0] : null;
 }
 
 async function main() {
@@ -323,7 +374,7 @@ async function main() {
                 'run scripts/oddsApiCatalogue.js before touching lib/oddsApi.js');
   }
 
-  const { idx, soonestByLeague, liveLeagues } = await loadFixtureIndex(supabase);
+  const { idx, soonestByLeague, liveLeagues, byLeague } = await loadFixtureIndex(supabase);
   const nowMs = Date.now();
 
   // ── WHICH LEAGUES THIS RUN ASKS ABOUT ─────────────────────────────────────
@@ -365,6 +416,7 @@ async function main() {
 
   const rows = [];
   const seenEvents = [];
+  const unmatchedNames = [];
   let matched = 0, unmatchedEv = 0, polled = 0, skippedGuard = 0, stoppedOnDaily = false;
 
   for (const { corpusKey, sportKey } of due) {
@@ -408,13 +460,19 @@ async function main() {
     for (const ev of res.json ?? []) {
       const ko = new Date(ev.commence_time).getTime();
       if (!INPLAY && (ko < nowMs || ko > horizonMs)) continue;
-      const matchId = resolveMatch(idx, ev);
-      if (!matchId) { unmatchedEv++; continue; }
+      const matchId = resolveMatch(idx, ev, byLeague.get(byCorpus.get(corpusKey)));
+      if (!matchId) {
+        unmatchedEv++;
+        if (unmatchedNames.length < 20) unmatchedNames.push(`${ev.home_team} v ${ev.away_team} (${sportKey})`);
+        continue;
+      }
       matched++;
       seenEvents.push({ id: ev.id, sportKey, commence: ev.commence_time, matchId });
       for (const r of parseEvent(ev)) rows.push({ ...r, match_id: matchId });
     }
   }
+
+  if (unmatchedNames.length) console.log(`[oddsApi] unmatched (first ${unmatchedNames.length}): ${unmatchedNames.join('; ')}`);
 
   // ── PER-MATCH MARKETS ─────────────────────────────────────────────────────
   // After the sweep, so h2h/totals always get first call on the day's credits.
@@ -572,4 +630,4 @@ if (require.main === module) {
   main().catch(err => { console.error('[oddsApi] FATAL:', err.message); process.exit(1); });
 }
 
-module.exports = { resolveMatch, main };
+module.exports = { resolveMatch, leagueSlotMatch, sameClub, main };
