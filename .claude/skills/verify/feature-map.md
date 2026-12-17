@@ -53,7 +53,7 @@ measured.
 
 1. `planDay.js`: today + 3 days of fixtures into the plan (idempotent).
 2. `ingestOdds.js` / `ingestOddsApi.js`: prices into `odds`, gated by the plan.
-   `ingestOddsApi.js` also buys per-match BTTS, draw no bet, double chance, corners and cards inside 24h of kickoff (`lib/oddsApiEvents.js`, tests in `engine.oddsapi.test.js`): BTTS into `odds`, the rest into `odds_extra` via `ingest_fixture_odds_extra()`. Only h2h,totals may go to the bulk endpoint (`bulkMarkets()`).
+   `ingestOddsApi.js` also buys per-match goals totals, BTTS, draw no bet, double chance, corners and cards inside 24h of kickoff (`lib/oddsApiEvents.js`, tests in `engine.oddsapi.test.js`): totals and BTTS into `odds`, the rest into `odds_extra` via `ingest_fixture_odds_extra()`. Only h2h,totals may go to the bulk endpoint (`bulkMarkets()`).
 3. `computeValues.js`: fair lines, edges, scores into `computed_values` and `value_signals`.
 4. `captureBaseline.js`, `captureSnapshot.js`: pre-match baselines and price history.
 5. `fetchMatchDetails.js`, `fetchTeamStats.js`, `fetchResults.js`: details, stats, settlement.

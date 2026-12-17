@@ -425,4 +425,40 @@ test('per-match markets never go to the bulk endpoint', () => {
   assert.strictEqual(bulkMarkets(EVENT_MARKETS.join(',')).markets, '');
 });
 
+
+test('per-match: goals totals stored on half-goal lines only', () => {
+  const { parseEventMarkets } = require('./lib/oddsApiEvents');
+  const ev = { home_team: 'A', away_team: 'B', bookmakers: [{ key: 'coral', markets: [{ key: 'alternate_totals', outcomes: [
+    { name: 'Over', point: 2.5, price: 1.9 }, { name: 'Under', point: 2.5, price: 1.95 },
+    { name: 'Over', point: 3, price: 2.4 }, { name: 'Under', point: 3, price: 1.6 },
+    { name: 'Over', point: 1.5, price: 1.3 }, { name: 'Under', point: 1.5, price: 3.4 } ] }] }] };
+  const rows = parseEventMarkets(ev).odds;
+  assert.deepStrictEqual(rows.map(r => [r.market, r.market_line, r.home_odds, r.away_odds]).sort(),
+    [['totals', 1.5, 1.3, 3.4], ['totals', 2.5, 1.9, 1.95]]);
+});
+
+test('resolveMatch: same-league fallback finds a fixture when one club is spelled differently', () => {
+  const { resolveMatch } = require('./ingestOddsApi');
+  const { clubKey } = require('./lib/lambdaBoard');
+  const at = '2026-12-17T20:00:00Z', ko = Date.parse(at);
+  const fx = (id, h, a, t = ko) => ({ id, ko: t, h: clubKey(h), a: clubKey(a) });
+  const league = [fx('pana', 'Panathinaikos', 'Brighton'), fx('rs', 'FK Crvena Zvezda', 'Trabzonspor'),
+                  fx('hearts', 'Pafos', 'Heart Of Midlothian'), fx('other', 'Gent', 'Brann')];
+  const idx = new Map();
+  const ev = (h, a) => ({ home_team: h, away_team: a, commence_time: at });
+  assert.strictEqual(resolveMatch(idx, ev('Panathinaikos', 'Brighton and Hove Albion'), league), 'pana');
+  assert.strictEqual(resolveMatch(idx, ev('Red Star Belgrade', 'Trabzonspor'), league), 'rs');
+  assert.strictEqual(resolveMatch(idx, ev('Pafos FC', 'Hearts'), league), 'hearts');
+  // orientation matters: Brighton as the HOME side is not this fixture
+  assert.strictEqual(resolveMatch(idx, ev('Brighton and Hove Albion', 'Somebody'), league), null);
+  assert.strictEqual(resolveMatch(idx, ev('Somebody', 'Panathinaikos'), league), null);
+  // outside the kickoff window: no match
+  assert.strictEqual(resolveMatch(idx, { ...ev('Panathinaikos', 'Brighton'), commence_time: '2026-12-18T20:00:00Z' }, league), null);
+  // two candidates in the slot: refused, never guessed
+  const twice = [...league, fx('dup', 'Panathinaikos B', 'Brann')];
+  assert.strictEqual(resolveMatch(idx, ev('Panathinaikos', 'Nobody'), twice), null);
+  // no league index: the old behaviour (no fallback)
+  assert.strictEqual(resolveMatch(idx, ev('Panathinaikos', 'Brighton and Hove Albion')), null);
+});
+
 console.log(`\nodds api tests: ${passed} passed${process.exitCode ? ' (with failures)' : ''}`);
