@@ -52,11 +52,16 @@ const BETTABLE_SET = new Set(BETTABLE_BOOKS);
 
 /**
  * How far back the routine pass looks for fixtures that have kicked off. The
- * engine runs every 15 minutes; 6 hours of slack means a handful of missed runs
- * costs nothing, and the `quoted_at <= kickoff_at` constraint means a late
- * capture is still a correct one — it re-reads history, it does not sample now.
+ * cron asks for a run every 15 minutes but GitHub delivers far fewer: measured
+ * Dec 2026, about one run in ten hours. With a 6-hour lookback every fixture
+ * that kicked off between two runs was never looked at, so 488 published picks
+ * in 30 days had a price inside 3 hours of kickoff and no closing line.
+ * 72 hours covers a whole weekend of missed runs. It costs one extra read,
+ * because fixtures already captured are skipped, and the
+ * `quoted_at <= kickoff_at` constraint means a late capture is still a correct
+ * one: it re-reads history, it does not sample now.
  */
-const LOOKBACK_HOURS = parseFloat(process.env.CLOSING_LOOKBACK_HOURS || '6');
+const LOOKBACK_HOURS = parseFloat(process.env.CLOSING_LOOKBACK_HOURS || '72');
 
 /**
  * A quote older than this before kickoff is not a closing price. Books stop

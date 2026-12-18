@@ -20,9 +20,9 @@ name: MaxEdge Capture Closing Lines
 
 on:
   schedule:
-    # Every 15 minutes at :08, offset from the engine's '*/15'. A fixture's
-    # closing line is frozen within a quarter-hour of kickoff, and the 6-hour
-    # lookback means a run of missed jobs costs nothing.
+    # Every 15 minutes at :08, offset from the engine's '*/15'. GitHub delivers
+    # far fewer runs than this asks for (about one in ten hours, Dec 2026), so
+    # the scripts look back 72 hours and a run of missed jobs costs nothing.
     - cron: '8/15 * * * *'
   workflow_dispatch:
     inputs:
@@ -96,6 +96,17 @@ jobs:
           else
             node captureClosingLines.js | tee -a "$GITHUB_STEP_SUMMARY"
           fi
+
+      # A pick that settled before its closing line was written keeps a null
+      # CLV for ever: settle_match_signals() attaches the close at settle time
+      # with no fallback. This fills those nulls from the lines just written.
+      # It only fills a null, never revises a CLV already measured, so it is
+      # safe on every run.
+      - name: Attach closing lines to settled picks
+        shell: bash
+        run: |
+          set -o pipefail
+          node attachMissingClosingLines.js | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The Pinnacle-EXCLUDED benchmark. It runs BESIDE the anchor, never instead of
   # it and — since 21 Aug 2026 — never after it: a model that selects against

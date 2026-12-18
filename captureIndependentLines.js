@@ -64,7 +64,7 @@ const INDEPENDENT_SET = new Set(INDEPENDENT_BOOKS);
 const MIN_BOOKS = parseInt(process.env.INDEPENDENT_MIN_BOOKS || '5', 10);
 
 /** Same windows as captureClosingLines.js, for the same reasons. */
-const LOOKBACK_HOURS = parseFloat(process.env.CLOSING_LOOKBACK_HOURS || '6');
+const LOOKBACK_HOURS = parseFloat(process.env.CLOSING_LOOKBACK_HOURS || '72');
 const MAX_STALENESS_HOURS = parseFloat(process.env.CLOSING_MAX_STALENESS_HOURS || '12');
 
 /** Engine convention: over/yes → home_odds, under/no → away_odds. */
