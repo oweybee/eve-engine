@@ -22,7 +22,7 @@ measured.
 | `backfill-player-stats` | 40 3 * * * · 40 22 * * * | `backfillPlayerStats.js` |
 | `backtest-confidence` | dispatch only | `scripts/backtestConfidence.js` |
 | `backtest-winprob` | dispatch only | — |
-| `capture-closing-lines` | 8/15 * * * * | `captureClosingLines.js` `captureIndependentLines.js` |
+| `capture-closing-lines` | 8/15 * * * * | `captureClosingLines.js` `attachMissingClosingLines.js` `captureIndependentLines.js` |
 | `disagreement-refit` | dispatch only | `scripts/refreshDisagreement.js` |
 | `discord-roles` | */10 * * * * | `syncDiscordRoles.js` |
 | `elo-forecasts` | 10 5 * * * · 40 15 * * * | `computeEloForecasts.js` |
