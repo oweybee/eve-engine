@@ -38,7 +38,8 @@
  * passed. Only a pending offer is ever re-priced.
  *
  *   node captureClosingLines.js              # fixtures that kicked off recently
- *   node captureClosingLines.js --backfill   # every past fixture still missing one
+ *   node captureClosingLines.js --backfill   # past fixtures still missing one
+ *                                            # (last CLOSING_BACKFILL_DAYS, default 90)
  *   node captureClosingLines.js --dry-run    # print, write nothing
  */
 
@@ -62,6 +63,18 @@ const BETTABLE_SET = new Set(BETTABLE_BOOKS);
  * one: it re-reads history, it does not sample now.
  */
 const LOOKBACK_HOURS = parseFloat(process.env.CLOSING_LOOKBACK_HOURS || '72');
+
+/**
+ * How far back `--backfill` reaches. It used to reach the epoch, which on
+ * 18 Dec 2026 was 97,241 uncaptured fixtures, almost all settled history with
+ * no odds at all, and the odds read hit the statement timeout before writing
+ * anything. Every published pick missing a close was inside 90 days (600 of
+ * 600 in the last 30), so 90 days is the window that matters.
+ */
+const BACKFILL_DAYS = parseFloat(process.env.CLOSING_BACKFILL_DAYS || '90');
+
+/** Fixtures per read-compute-write batch, so a late failure keeps earlier work. */
+const BATCH_MATCHES = 200;
 
 /**
  * A quote older than this before kickoff is not a closing price. Books stop
@@ -200,7 +213,7 @@ async function fetchCandidateMatches(supabase, { backfill }) {
   const now = new Date();
   const upper = now.toISOString();
   const lower = backfill
-    ? new Date(0).toISOString()
+    ? new Date(now.getTime() - BACKFILL_DAYS * 86_400_000).toISOString()
     : new Date(now.getTime() - LOOKBACK_HOURS * 3_600_000).toISOString();
 
   const out = [];
@@ -239,23 +252,28 @@ async function fetchAlreadyCaptured(supabase, matchIds) {
 
 async function fetchOddsFor(supabase, matchIds) {
   const byMatch = new Map();
-  const CHUNK = 40;
+  const CHUNK = 20;
   for (let i = 0; i < matchIds.length; i += CHUNK) {
     const slice = matchIds.slice(i, i + CHUNK);
     const PAGE = 1000;
-    for (let from = 0; ; from += PAGE) {
+    // Keyset on id, not an offset: an offset re-sorts every earlier page, so a
+    // busy fixture's later pages grew slower until the statement timed out.
+    let lastId = 0;
+    for (;;) {
       const { data, error } = await supabase
         .from('odds')
-        .select('match_id, bookmaker, market, market_line, home_odds, draw_odds, away_odds, fetched_at')
+        .select('id, match_id, bookmaker, market, market_line, home_odds, draw_odds, away_odds, fetched_at')
         .in('match_id', slice)
+        .gt('id', lastId)
         .order('id', { ascending: true })
-        .range(from, from + PAGE - 1);
+        .limit(PAGE);
       if (error) throw new Error(`odds: ${error.message}`);
       if (!data?.length) break;
       for (const r of data) {
         if (!byMatch.has(r.match_id)) byMatch.set(r.match_id, []);
         byMatch.get(r.match_id).push(r);
       }
+      lastId = data[data.length - 1].id;
       if (data.length < PAGE) break;
     }
   }
@@ -278,16 +296,38 @@ async function main() {
   console.log(`[closing] ${matches.length} kicked off, ${already.size} already captured, ${todo.length} to do`);
   if (!todo.length) return;
 
-  const oddsByMatch = await fetchOddsFor(supabase, todo.map(m => m.id));
+  let rowsTotal = 0, fixtures = 0, noOdds = 0, noVector = 0, written = 0;
+  const sample = [];
+  for (let b = 0; b < todo.length; b += BATCH_MATCHES) {
+    const batch = todo.slice(b, b + BATCH_MATCHES);
+    const oddsByMatch = await fetchOddsFor(supabase, batch.map(m => m.id));
 
-  const rows = [];
-  let noOdds = 0, noVector = 0;
-  for (const m of todo) {
-    const odds = oddsByMatch.get(m.id);
-    if (!odds?.length) { noOdds++; continue; }
-    const lines = linesForMatch(m, odds);
-    if (!lines.length) { noVector++; continue; }
-    rows.push(...lines);
+    const rows = [];
+    for (const m of batch) {
+      const odds = oddsByMatch.get(m.id);
+      if (!odds?.length) { noOdds++; continue; }
+      const lines = linesForMatch(m, odds);
+      if (!lines.length) { noVector++; continue; }
+      fixtures++;
+      rows.push(...lines);
+    }
+    rowsTotal += rows.length;
+    if (sample.length < 12) sample.push(...rows.slice(0, 12 - sample.length));
+
+    if (!dryRun) {
+      const CHUNK = 500;
+      for (let i = 0; i < rows.length; i += CHUNK) {
+        const slice = rows.slice(i, i + CHUNK);
+        const { error } = await supabase
+          .from('closing_lines')
+          .upsert(slice, { onConflict: 'match_id,market,market_line,selection', ignoreDuplicates: true });
+        if (error) throw new Error(`closing_lines insert: ${error.message}`);
+        written += slice.length;
+      }
+    }
+    if (todo.length > BATCH_MATCHES) {
+      console.log(`[closing] batch ${Math.min(b + BATCH_MATCHES, todo.length)}/${todo.length}: ${rows.length} lines`);
+    }
   }
 
   // WHY IT IS EMPTY MATTERS. An empty result has three different causes and
@@ -295,28 +335,17 @@ async function main() {
   // ever stored, or nothing quoted strictly before kickoff survived the
   // staleness and coherence gates.
   console.log(
-    `[closing] ${rows.length} lines from ${todo.length - noOdds - noVector} fixtures ` +
+    `[closing] ${rowsTotal} lines from ${fixtures} fixtures ` +
     `(no odds: ${noOdds}, no usable pre-kickoff vector: ${noVector})`
   );
 
   if (dryRun) {
-    for (const r of rows.slice(0, 12)) {
+    for (const r of sample) {
       console.log(`  ${r.market}${r.market_line != null ? ` ${r.market_line}` : ''} ${r.selection}: ` +
                   `close ${r.closing_odds} → fair ${r.no_vig_odds} (${r.basis}, ${r.book_count} books, or ${r.overround})`);
     }
     console.log('[closing] dry run — nothing written');
     return;
-  }
-
-  let written = 0;
-  const CHUNK = 500;
-  for (let i = 0; i < rows.length; i += CHUNK) {
-    const slice = rows.slice(i, i + CHUNK);
-    const { error } = await supabase
-      .from('closing_lines')
-      .upsert(slice, { onConflict: 'match_id,market,market_line,selection', ignoreDuplicates: true });
-    if (error) throw new Error(`closing_lines insert: ${error.message}`);
-    written += slice.length;
   }
   console.log(`[closing] wrote ${written} closing lines`);
 }
