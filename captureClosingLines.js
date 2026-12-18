@@ -258,13 +258,16 @@ async function fetchOddsFor(supabase, matchIds) {
     const PAGE = 1000;
     // Keyset on id, not an offset: an offset re-sorts every earlier page, so a
     // busy fixture's later pages grew slower until the statement timed out.
-    let lastId = 0;
+    // odds.id is a uuid, so there is no numeric "before the first row": the
+    // first page carries no lower bound at all.
+    let lastId = null;
     for (;;) {
-      const { data, error } = await supabase
+      let q = supabase
         .from('odds')
         .select('id, match_id, bookmaker, market, market_line, home_odds, draw_odds, away_odds, fetched_at')
-        .in('match_id', slice)
-        .gt('id', lastId)
+        .in('match_id', slice);
+      if (lastId !== null) q = q.gt('id', lastId);
+      const { data, error } = await q
         .order('id', { ascending: true })
         .limit(PAGE);
       if (error) throw new Error(`odds: ${error.message}`);
