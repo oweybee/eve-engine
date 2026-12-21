@@ -45,6 +45,40 @@ const SIGNAL_EDGE        = parseFloat(process.env.SIGNAL_EDGE || '0.02'); // 2 p
  */
 const POST_KICKOFF_GRACE_MIN = 180;
 
+/**
+ * A fixture this far out is snapshotted at most once per FAR_CADENCE_HOURS.
+ *
+ * MEASURED, 21 Dec 2026, over the 38,637 `current` rows written in twelve
+ * hours: 27.6k (71%) belonged to cycles where not one price had moved since
+ * the fixture's previous cycle, and 23.3k of those were fixtures more than
+ * three days out. Writing every book every hour for a game next week is most
+ * of what `odds_snapshots` (half the database) is made of.
+ *
+ * THE WHOLE CYCLE IS SKIPPED, NEVER SINGLE BOOKS. lib/feed.js fetchMovement
+ * takes the best price across books AT ONE `captured_at`, so a cycle missing
+ * its unchanged books would read as the price getting worse.
+ *
+ * `open` and `closing` are always written, and inside FAR_FIXTURE_HOURS of
+ * kickoff the cadence is hourly as before, so the closing line, CLV and the
+ * live charts lose nothing. A far fixture still gets ~12 points in a 72h
+ * window, which clears the sparkline's 4-point floor.
+ */
+const FAR_FIXTURE_HOURS = 72;
+const FAR_CADENCE_HOURS = 6;
+
+/**
+ * Should this fixture's snapshot cycle be skipped this run?
+ *
+ * FAILS TOWARDS WRITING: an undatable kickoff, a non-`current` tag, or a
+ * fixture with no snapshot in the cadence window all write.
+ */
+function thinSnapshot({ snapType, minsToKick, snappedRecently }) {
+  if (snapType !== 'current') return false;
+  if (minsToKick == null || !Number.isFinite(minsToKick)) return false;
+  if (minsToKick <= FAR_FIXTURE_HOURS * 60) return false;
+  return snappedRecently === true;
+}
+
 /** Epoch ms for a timestamp, or -Infinity if it cannot be read as one. */
 function tsOf(v) {
   const t = v == null ? NaN : new Date(v).getTime();
@@ -346,13 +380,20 @@ async function run() {
 
   const since48hIso = new Date(now - 48 * 60 * 60 * 1000).toISOString();
   const since7dIso  = new Date(now -  7 * 24 * 60 * 60 * 1000).toISOString();
+  const sinceCadenceIso = new Date(now - FAR_CADENCE_HOURS * 3_600_000).toISOString();
+
+  // Only far fixtures can be thinned, so only they are probed.
+  const farIds = [...new Set(live
+    .filter((r) => tsOf(r.match?.kickoff_at) - now > FAR_FIXTURE_HOURS * 3_600_000)
+    .map((r) => r.match_id).filter(Boolean))];
 
   // ── 3 parallel bulk reads — fires all three simultaneously, one network RTT ─
-  const [snapshotExistsSet, latestOddsMap, { existingRecsMap, openRecsForClv }] =
+  const [snapshotExistsSet, latestOddsMap, { existingRecsMap, openRecsForClv }, recentSnapSet] =
     await Promise.all([
       prefetchSnapshotExistence(supabase, matchIds, since7dIso),
       prefetchLatestOdds(supabase, matchIds, since48hIso),
       prefetchRecommendations(supabase, matchIds),
+      prefetchSnapshotExistence(supabase, farIds, sinceCadenceIso),
     ]);
 
   console.log(
@@ -362,7 +403,7 @@ async function run() {
     `${latestOddsMap.size} with recent odds`,
   );
 
-  let snaps = 0, recs = 0, clvUpdated = 0, writeErrors = 0;
+  let snaps = 0, recs = 0, clvUpdated = 0, writeErrors = 0, thinned = 0;
 
   for (const r of live) {
     const kickoff    = r.match?.kickoff_at ? new Date(r.match.kickoff_at).getTime() : null;
@@ -412,7 +453,12 @@ async function run() {
       }));
     }
 
-    if (depthRows.length) {
+    const skipCycle = thinSnapshot({
+      snapType, minsToKick, snappedRecently: recentSnapSet.has(r.match_id),
+    });
+    if (skipCycle) thinned++;
+
+    if (depthRows.length && !skipCycle) {
       const { error: dErr } = await supabase
         .from('odds_snapshots')
         .upsert(depthRows, { onConflict: 'match_id,bookmaker,selection,market_type,hour_bucket' });
@@ -497,7 +543,7 @@ async function run() {
     }
   }
 
-  const summary = { snaps, recs, clvUpdated, writeErrors };
+  const summary = { snaps, recs, clvUpdated, writeErrors, thinned };
   console.log('[snapshot] done:', summary);
 
   if (writeErrors > 0) {
@@ -517,4 +563,5 @@ if (require.main === module) {
 module.exports = {
   run, edgeBucket, inChunks, IN_CHUNK, pageAll, PAGE_SIZE, prefetchLatestOdds,
   snapshotRow, retainedRows, POST_KICKOFF_GRACE_MIN,
+  thinSnapshot, FAR_FIXTURE_HOURS, FAR_CADENCE_HOURS,
 };
