@@ -426,3 +426,42 @@ test('KEYSET falls back to OFFSET when the paging column is not selected', async
   const out = await pageAll(query, 'id');
   assert.strictEqual(out.length, 1500);
 });
+
+// ── Far-fixture thinning (21 Dec 2026) ──────────────────────────────────────
+// 88% of the current rows written in 12h repeated the last price; 23.3k of
+// the 27.6k came from fixtures more than three days out. Those fixtures are
+// snapshotted once per FAR_CADENCE_HOURS, whole cycles at a time.
+const { thinSnapshot, FAR_FIXTURE_HOURS, FAR_CADENCE_HOURS } = require('./captureSnapshot');
+
+test('THIN a far fixture already snapshotted inside the cadence', () => {
+  const far = FAR_FIXTURE_HOURS * 60 + 1;
+  assert.strictEqual(thinSnapshot({ snapType: 'current', minsToKick: far, snappedRecently: true }), true);
+});
+
+test('THIN writes a far fixture with no recent snapshot', () => {
+  const far = FAR_FIXTURE_HOURS * 60 + 1;
+  assert.strictEqual(thinSnapshot({ snapType: 'current', minsToKick: far, snappedRecently: false }), false);
+});
+
+test('THIN never touches a fixture inside the window, recent snapshot or not', () => {
+  for (const m of [5, 60, 24 * 60, FAR_FIXTURE_HOURS * 60]) {
+    assert.strictEqual(thinSnapshot({ snapType: 'current', minsToKick: m, snappedRecently: true }), false, `mins ${m}`);
+  }
+});
+
+test('THIN always writes opening and closing snapshots', () => {
+  const far = FAR_FIXTURE_HOURS * 60 + 600;
+  for (const t of ['open', 'opening', 'closing']) {
+    assert.strictEqual(thinSnapshot({ snapType: t, minsToKick: far, snappedRecently: true }), false, t);
+  }
+});
+
+test('THIN writes when the kickoff is unknown', () => {
+  for (const m of [null, undefined, NaN]) {
+    assert.strictEqual(thinSnapshot({ snapType: 'current', minsToKick: m, snappedRecently: true }), false, String(m));
+  }
+});
+
+test('THIN cadence is shorter than the far window', () => {
+  assert.ok(FAR_CADENCE_HOURS > 0 && FAR_CADENCE_HOURS < FAR_FIXTURE_HOURS);
+});

@@ -68,6 +68,7 @@ measured.
 | Eligibility box | `lib/signalTier.js` | `engine.signaltier.test.js` |
 | Market-anchored gate | `lib/marketAnchor.js` | `engine.marketanchor.test.js` |
 | Data-quality gate (price age, books) | `lib/dataQuality.js` | `engine.dataquality.test.js` |
+| Price history cadence (fixtures over 72h out: one snapshot cycle per 6h) | `captureSnapshot.js` `thinSnapshot` | `engine.capturesnapshot.test.js` |
 | Closing lines | `captureClosingLines.js` | `engine.closinglines.test.js` |
 | Signal inserts | `computeValues.js` | `engine.insertsignals.test.js` |
 | X and Discord posts | `postToXChannel.js`, `postToDiscord.js` | `engine.xpost.test.js`, `engine.discord.test.js` |
