@@ -71,6 +71,13 @@ const RESERVE = parseInt(process.env.ODDS_API_RESERVE || '1000', 10);
 // Defaults to the 20K plan: a missing variable then under-spends a bigger
 // plan instead of overspending a smaller one.
 const ALLOWANCE = parseInt(process.env.ODDS_API_MONTHLY_CREDITS || '20000', 10);
+// THE PINNACLE TRIAL (owner, 26 Dec 2026). For one week, buy Pinnacle in the
+// same sweep as the UK books and save it to `pinnacle_trial` ONLY, to see
+// whether it keeps up with the exchanges better than the price we grade
+// against. Costs the same again as the sweep. Ends itself;
+// ODDS_API_PINNACLE_TRIAL=off ends it early.
+const TRIAL_ENDS = '2027-01-03T00:00:00Z';
+const TRIAL_ON = !INPLAY && process.env.ODDS_API_PINNACLE_TRIAL !== 'off' && Date.now() < Date.parse(TRIAL_ENDS);
 const INCLUDE_CUPS = process.env.ODDS_API_INCLUDE_CUPS !== 'false';
 // Kickoff horizon for the pre-match sweep — no point pulling next month's games.
 const HORIZON_HOURS = parseFloat(process.env.ODDS_API_HORIZON_HOURS || '72');
@@ -421,9 +428,28 @@ async function main() {
 
   const rows = [];
   const limitRows = [];
+  const trialRows = [];
   const seenEvents = [];
   const unmatchedNames = [];
   let matched = 0, unmatchedEv = 0, polled = 0, skippedGuard = 0, stoppedOnDaily = false;
+
+  /** Move every running total on by one sweep-sized request. */
+  const charge = (headers, label) => {
+    const q = quotaFromHeaders(headers);
+    if (q.remaining != null) remaining = q.remaining;
+    if (q.lastCost != null && q.lastCost > cost) {
+      console.log(`::warning::${label} cost ${q.lastCost} credit(s), expected at most ${cost}`);
+    }
+    // Prefer the counter; fall back to our own arithmetic so a response with no
+    // headers still advances the ledger rather than reading as a free request.
+    if (q.used != null) usedNow = q.used;
+    else if (usedNow != null) usedNow += cost;
+    if (spentToday != null) {
+      spentToday = ledger.usedAtDayStart != null && usedNow != null
+        ? Math.max(0, usedNow - ledger.usedAtDayStart)
+        : spentToday + cost;
+    }
+  };
 
   for (const { corpusKey, sportKey } of due) {
     // One poll per league per run at most; the schedule spaces them, the day
@@ -452,20 +478,7 @@ async function main() {
     }
     polled++;
     polls[sportKey] = new Date().toISOString();
-    const q = quotaFromHeaders(res.headers);
-    if (q.remaining != null) remaining = q.remaining;
-    if (q.lastCost != null && q.lastCost > cost) {
-      console.log(`::warning::${corpusKey} cost ${q.lastCost} credit(s), expected at most ${cost}`);
-    }
-    // Prefer the counter; fall back to our own arithmetic so a response with no
-    // headers still advances the ledger rather than reading as a free request.
-    if (q.used != null) usedNow = q.used;
-    else if (usedNow != null) usedNow += cost;
-    if (spentToday != null) {
-      spentToday = ledger.usedAtDayStart != null && usedNow != null
-        ? Math.max(0, usedNow - ledger.usedAtDayStart)
-        : spentToday + cost;
-    }
+    charge(res.headers, corpusKey);
 
     for (const ev of res.json ?? []) {
       const ko = new Date(ev.commence_time).getTime();
@@ -480,6 +493,21 @@ async function main() {
       seenEvents.push({ id: ev.id, sportKey, commence: ev.commence_time, matchId });
       for (const r of parseEvent(ev)) rows.push({ ...r, match_id: matchId });
       for (const r of parseExchangeLimits(ev)) limitRows.push({ ...r, match_id: matchId });
+    }
+
+    // The trial goes last and never stops the sweep: any failure is a missing
+    // reading, not a missing board.
+    if (TRIAL_ON && withinDailyBudget({ spentToday, cost, ceiling: dailyCeiling })
+        && canSpend({ remaining, cost, reserve: RESERVE })) {
+      try {
+        const t = await httpGetJson(`/v4/sports/${sportKey}/odds/?apiKey=${KEY}&bookmakers=pinnacle` +
+          `&markets=${MARKETS}&oddsFormat=decimal`);
+        charge(t.headers, `${corpusKey} pinnacle trial`);
+        const ids = new Map(seenEvents.map(e => [e.id, e.matchId]));
+        for (const ev of t.json ?? []) if (ids.has(ev.id)) trialRows.push(...parseTrial(ev, ids.get(ev.id)));
+      } catch (e) {
+        console.log(`  warn ${corpusKey} pinnacle trial: ${e.message}`);
+      }
     }
   }
 
@@ -567,6 +595,7 @@ async function main() {
   if (rows.length) await writeRows(supabase, rows);
   if (extraRows.length) await writeExtraRows(supabase, extraRows);
   await writeExchangeLimits(supabase, limitRows, rows);
+  if (TRIAL_ON) await writeTrial(supabase, trialRows);
 }
 
 /**
@@ -614,6 +643,27 @@ async function writeRows(supabase, rows) {
               `${rows.length - inserted - failed} unchanged, ${conf.written} confirmed fresh` +
               (failed ? `, ${failed} FAILED` : ''));
   if (failed) throw new Error(`oddsApi[insert]: ${failed} row(s) failed`);
+}
+
+/** Pinnacle's prices from one trial event, with the time the feed says they changed. */
+function parseTrial(event, matchId) {
+  const updated = new Map();
+  for (const bm of event?.bookmakers ?? []) {
+    if (bm.key !== 'pinnacle') continue;
+    for (const mk of bm.markets ?? []) updated.set(mk.key, mk.last_update ?? bm.last_update ?? null);
+  }
+  return parseEvent(event).filter(r => r.bookmaker === 'pinnacle')
+    .map(({ bookmaker, fetched_at, ...r }) => ({
+      ...r, match_id: matchId, seen_at: fetched_at, feed_updated_at: updated.get(r.market) ?? null,
+    }));
+}
+
+/** Append-only and best-effort: nothing reads `pinnacle_trial` but the comparison. */
+async function writeTrial(supabase, trialRows) {
+  if (!trialRows.length) return;
+  const { error } = await supabase.from('pinnacle_trial').insert(trialRows);
+  console.log(error ? `[oddsApi] warn: pinnacle_trial not saved (${error.message})`
+    : `[oddsApi] pinnacle trial: ${trialRows.length} price(s) saved`);
 }
 
 /**
@@ -667,4 +717,4 @@ if (require.main === module) {
   main().catch(err => { console.error('[oddsApi] FATAL:', err.message); process.exit(1); });
 }
 
-module.exports = { resolveMatch, leagueSlotMatch, sameClub, main };
+module.exports = { parseTrial, resolveMatch, leagueSlotMatch, sameClub, main };

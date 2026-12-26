@@ -66,6 +66,7 @@ measured.
 | De-vig (Shin) | `lib/devig.js` | `engine.devig.test.js` |
 | Score and rung (MES, f(edge)) | `lib/maxedge.js` | `engine.maxedge.test.js` |
 | Eligibility box | `lib/signalTier.js` | `engine.signaltier.test.js` |
+| Hold a PRIME or EDGE the exchanges reject | `lib/exchangeHold.js`, migration 210 | `engine.exchangehold.test.js` |
 | UK exchange price test (paper only) | `lib/exchangePaper.js` | `engine.exchangepaper.test.js` |
 | Market-anchored gate | `lib/marketAnchor.js` | `engine.marketanchor.test.js` |
 | Data-quality gate (price age, books) | `lib/dataQuality.js` | `engine.dataquality.test.js` |
