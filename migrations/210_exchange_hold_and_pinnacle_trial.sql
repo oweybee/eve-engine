@@ -1,7 +1,7 @@
 -- 210: do not call it value when the exchanges say it is not, and a one-week
 -- Pinnacle comparison.
 --
--- STATUS: WRITTEN, NOT APPLIED (26 Dec 2026). Needs the owner's approval.
+-- STATUS: APPLIED 26 Dec 2026, on the owner's approval.
 --
 -- WHY (owner, 26 Dec 2026: "Hold rule and Pinnacle trial"). Our Pinnacle price
 -- is often late, and a UK price measured against a late Pinnacle looks like
