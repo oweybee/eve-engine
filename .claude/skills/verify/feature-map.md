@@ -27,7 +27,7 @@ measured.
 | `discord-roles` | */10 * * * * | `syncDiscordRoles.js` |
 | `elo-forecasts` | 10 5 * * * · 40 15 * * * | `computeEloForecasts.js` |
 | `elo-scale-health` | 47 6 * * * | `scripts/eloScaleHealthCheck.js` |
-| `engine` | pg_cron POST, every 5 min | `captureBaseline.js` `captureSnapshot.js` `computeElo.js` `computeValues.js` `fetchMatchDetails.js` `fetchResults.js` `fetchTeamStats.js` `ingestOdds.js` `ingestOddsApi.js` `paperTradeTotals.js` `planDay.js` `recordAccas.js` `settleFollows.js` `verifyIntegrity.js` |
+| `engine` | pg_cron POST, every 5 min | `captureBaseline.js` `captureSnapshot.js` `computeElo.js` `computeValues.js` `fetchMatchDetails.js` `fetchResults.js` `fetchTeamStats.js` `ingestOdds.js` `ingestOddsApi.js` `paperTradeExchange.js` `paperTradeTotals.js` `planDay.js` `recordAccas.js` `settleFollows.js` `verifyIntegrity.js` |
 | `fit-league-strength` | dispatch only | `fitLeagueStrength.js` |
 | `hit-zone` | 19 7 * * * | `scripts/inplayHitZone.js` |
 | `ingest-match-results` | 20 6,23 * * * · 20 17 * * 1 | `ingestMatchResults.js` |
@@ -66,6 +66,7 @@ measured.
 | De-vig (Shin) | `lib/devig.js` | `engine.devig.test.js` |
 | Score and rung (MES, f(edge)) | `lib/maxedge.js` | `engine.maxedge.test.js` |
 | Eligibility box | `lib/signalTier.js` | `engine.signaltier.test.js` |
+| UK exchange price test (paper only) | `lib/exchangePaper.js` | `engine.exchangepaper.test.js` |
 | Market-anchored gate | `lib/marketAnchor.js` | `engine.marketanchor.test.js` |
 | Data-quality gate (price age, books) | `lib/dataQuality.js` | `engine.dataquality.test.js` |
 | Price history cadence (fixtures over 72h out: one snapshot cycle per 6h) | `captureSnapshot.js` `thinSnapshot` | `engine.capturesnapshot.test.js` |
