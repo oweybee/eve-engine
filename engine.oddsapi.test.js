@@ -399,7 +399,7 @@ test('per-match: double chance written in "or" form still maps; an unknown side 
   assert.strictEqual(parseEventMarkets(mk([['Arsenal/Draw', 1.2], ['Arsenal/Spurs', 1.3], ['Draw/Chelsea', 1.9]])).extra.length, 0);
 });
 
-test('per-match: only fixtures inside 24h, twice at most, soonest first', () => {
+test('per-match: only fixtures inside 24h, soonest first', () => {
   const { planEventPolls } = require('./lib/oddsApiEvents');
   const now = Date.parse('2026-12-17T07:00:00Z');
   const at = h => new Date(now + h * 3_600_000).toISOString();
@@ -416,6 +416,19 @@ test('per-match: only fixtures inside 24h, twice at most, soonest first', () => 
   // soon polled 1h ago (inside its 3h interval): skipped; polled 4h ago: due again
   assert.deepStrictEqual(planEventPolls({ events, now, lastPolled: { soon: at(-1), tonight: at(-1) } }).map(e => e.id), []);
   assert.deepStrictEqual(planEventPolls({ events, now, lastPolled: { soon: at(-4), tonight: at(-1) } }).map(e => e.id), ['soon']);
+});
+
+test('per-match: a midnight poll is repeated at 6h, then once inside 3h, and no more (Boxing Day 2026)', () => {
+  const { planEventPolls } = require('./lib/oddsApiEvents');
+  const ko = Date.parse('2026-12-26T15:00:00Z');
+  const events = [{ id: 'e', sportKey: 's', matchId: 'm', commence: new Date(ko).toISOString() }];
+  const lastPolled = {}; const asked = [];
+  for (let now = ko - 30 * 3_600_000; now < ko; now += 5 * 60_000) {
+    if (!planEventPolls({ events, lastPolled, now }).length) continue;
+    lastPolled.e = new Date(now).toISOString();
+    asked.push((ko - now) / 3_600_000);
+  }
+  assert.deepStrictEqual(asked.map(h => +h.toFixed(1)), [24, 6, 2.6]);
 });
 
 test('per-match markets never go to the bulk endpoint', () => {

@@ -141,10 +141,10 @@ jobs:
       ODDS_API_RESERVE:          ${{ vars.ODDS_API_RESERVE || '1000' }}
       ODDS_API_MONTHLY_CREDITS:  ${{ vars.ODDS_API_MONTHLY_CREDITS || '20000' }}
       # Per-match markets (goals totals, BTTS, draw no bet, double chance, corners, cards):
-      # inside 24h of kickoff, at most twice a fixture, capped at a share of
+      # inside 24h of kickoff, at most three times a fixture, capped at a share of
       # the day's credits. ODDS_API_EVENTS=off stops them. See lib/oddsApiEvents.
       ODDS_API_EVENTS:           ${{ vars.ODDS_API_EVENTS }}
-      ODDS_API_EVENT_SHARE:      ${{ vars.ODDS_API_EVENT_SHARE || '0.5' }}
+      ODDS_API_EVENT_SHARE:      ${{ vars.ODDS_API_EVENT_SHARE || '0.75' }}
       ODDS_API_EVENTS_PER_RUN:   ${{ vars.ODDS_API_EVENTS_PER_RUN || '12' }}
       SHARPNESS_MULTI_BOOK:      ${{ vars.SHARPNESS_MULTI_BOOK  }}
       SHARPNESS_SINGLE_BOOK:     ${{ vars.SHARPNESS_SINGLE_BOOK }}
