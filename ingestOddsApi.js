@@ -63,7 +63,7 @@ const { markets: MARKETS, dropped: DROPPED_MARKETS } =
 // day's ceiling they may take, so the h2h/totals sweep is never starved.
 const EVENTS_ON = !INPLAY && process.env.ODDS_API_EVENTS !== 'off';
 const EVENT_MARKETS = eventMarkets(process.env.ODDS_API_MARKETS_EVENT);
-const EVENT_SHARE = Math.min(1, Math.max(0, parseFloat(process.env.ODDS_API_EVENT_SHARE || '0.5')));
+const EVENT_SHARE = Math.min(1, Math.max(0, parseFloat(process.env.ODDS_API_EVENT_SHARE || '0.75')));
 const EVENTS_PER_RUN = parseInt(process.env.ODDS_API_EVENTS_PER_RUN || '12', 10);
 const RESERVE = parseInt(process.env.ODDS_API_RESERVE || '1000', 10);
 // Monthly pool (not daily) — the pacer divides it across the month's football.
@@ -337,6 +337,10 @@ async function main() {
     allowance: ALLOWANCE, used, reserve: RESERVE, now: new Date(),
     leagueDaysToday: cal.today, leagueDaysElapsed: cal.elapsed, leagueDaysTotal: cal.total,
     regions: REGIONS, marketsPrematch: MARKETS, marketsInplay: MARKETS,
+    // Only bites when credits would go unspent: at a normal pace the
+    // per-league-day share is ~33 polls. At the default 48 it held Boxing Day
+    // 2026 to 864 credits with 13,591 left and five days to spend them.
+    maxPrematchPolls: 96,
   });
   console.log(`[oddsApi] pace=${plan.pace} throttle=${plan.throttle} ` +
               `progress=${(plan.progress * 100).toFixed(0)}% drift=${plan.drift} ` +
