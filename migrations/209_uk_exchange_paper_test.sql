@@ -1,6 +1,6 @@
 -- 209: the UK exchange price test. PAPER ONLY.
 --
--- STATUS: WRITTEN, NOT APPLIED (26 Dec 2026). Needs the owner's approval.
+-- STATUS: APPLIED 26 Dec 2026, on the owner's approval.
 --
 -- WHAT IT IS (owner, 26 Dec 2026: "Build it"). Betfair Exchange, Smarkets and
 -- Matchbook have been in `odds` since 9 Dec and are not allowed to set a price
