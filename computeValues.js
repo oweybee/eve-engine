@@ -29,6 +29,7 @@ const { shinDevig } = require('./lib/devig');
 // the same thresholds from one place.
 const ma = require('./lib/marketAnchor');
 const { BETTABLE_BOOKS } = ma;
+const { exchangeFair } = require('./lib/exchangeHold');
 const { buildPrematchVector } = require('./lib/halftimeFeatures');
 const { checkQuality, thresholdsFromEnv } = require('./lib/dataQuality');
 const { resolveTeamKey, initTeamKeyResolver } = require('./lib/teamKey');
@@ -378,7 +379,14 @@ function computeConsensus(oddsRows, confirmed = null) {
     devig: 'shin',
     overround: anchor.overround,
     z: anchor.z,
+    movedAt: anchorRow.fetched_at,
   };
+  // Every quote on the fixture with when we last SAW it, for the exchange hold
+  // in computeMatch. It never feeds a price or a book count.
+  result.quotes = deduped.map(row => ({
+    bookmaker: row.bookmaker, seenAt: seenAt(row, confirmed),
+    prices: Object.fromEntries(OUTCOMES.map(o => [o, parseFloat(row[FIELDS[o]])])),
+  }));
 
   // ── Pass 1: best BETTABLE price per outcome ──────────────────────────────
   const raw = {};
@@ -511,9 +519,67 @@ function computeConsensus(oddsRows, confirmed = null) {
   return result;
 }
 
+/**
+ * THE EXCHANGE HOLD (lib/exchangeHold.js). A leg that would be PRIME or EDGE
+ * and that the exchanges say is not value is graded against them instead:
+ * fair value, probability and edge move together, so the stored row still
+ * multiplies out. Returns what was held, for the log and pick_holds.
+ */
+function applyExchangeHold(consensus, kickoffAt, now = Date.now()) {
+  const held = [];
+  const legs = ['home', 'draw', 'away'];
+  let view;                                 // asked once, and only if needed
+  for (const outcome of legs) {
+    const leg = consensus[outcome];
+    if (!leg?.has_edge) continue;
+    const scored = scoreSignal({
+      detected_odds: leg.max_odds, detected_edge: leg.edge, model_prob: leg.p_adj,
+      market_prob: leg.p_mkt_devig, model_architecture: 'MARKET_ANCHORED',
+    });
+    const rung = rungFor({ odds: leg.max_odds, edge: leg.edge, mxs: scored.mxs });
+    if (rung !== 'PRIME' && rung !== 'EDGE') continue;
+    if (view === undefined) {
+      view = exchangeFair(consensus.quotes, legs, { now, kickoffAt, pinnacleMovedAt: consensus.anchor.movedAt });
+    }
+    const p = view?.fair[outcome];
+    if (!(p * leg.max_odds < 1)) continue;
+    held.push({ outcome, rung, price: leg.max_odds, bookmaker: leg.max_book, pinnacle_edge: leg.edge,
+                exchange_prob: parseFloat(p.toFixed(4)) });
+    leg.p_adj = p;
+    leg.p_cons = p;
+    leg.fair_odds = 1 / p;
+    leg.edge = parseFloat((p * leg.max_odds - 1).toFixed(6));
+    leg.has_edge = false;
+  }
+  return held;
+}
+
+/** Keep what was held, so the rule itself can be judged later. Best-effort. */
+async function recordHolds(supabase, rows) {
+  const now = new Date().toISOString();
+  const out = [];
+  for (const row of rows ?? []) {
+    for (const h of row?._holds ?? []) {
+      console.log(`[hold] ${row.match_id} ${h.outcome} @ ${h.price} ${h.bookmaker}: ${h.rung} on Pinnacle ` +
+                  `(+${(h.pinnacle_edge * 100).toFixed(1)}%), ${((h.exchange_prob * h.price - 1) * 100).toFixed(1)}% on the exchanges`);
+      out.push({ match_id: row.match_id, market: 'h2h', market_line: null, ...h, last_held_at: now });
+    }
+  }
+  if (!out.length) return 0;
+  try {
+    const { error } = await supabase.from('pick_holds')
+      .upsert(out, { onConflict: 'match_id,market,market_line,outcome' });
+    if (error) console.warn(`[hold] not saved: ${error.message}`);
+  } catch (err) {
+    console.warn(`[hold] not saved: ${err.message}`);
+  }
+  return out.length;
+}
+
 function computeMatch(match) {
   const consensus = computeConsensus(match.odds, match.confirmed);
   if (!consensus) return { skipped: true };
+  const holds = applyExchangeHold(consensus, match.kickoff_at);
 
   const { home, draw, away, bookmakerCount, latestFetchedAt } = consensus;
 
@@ -651,6 +717,7 @@ function computeMatch(match) {
     corners_over_value: false, corners_under_value: false,
     _kickoff_at:     match.kickoff_at,
     _bookmakerCount: bookmakerCount,
+    _holds: holds,
     // Carried, not stored: `computed_values` has no column for it, but the
     // signal insert needs the market side of the score for the outcome it
     // picks. Underscore-prefixed like the other passthroughs so the column
@@ -1386,6 +1453,7 @@ async function main() {
   }
 
   await upsertComputedValues(supabase, computedRows);
+  await recordHolds(supabase, computedRows);
   await recordFirstSeen(supabase, computedRows);
 
   if (valueRows.length) {
@@ -1437,6 +1505,8 @@ module.exports = {
   unscoredReason,
   SCORE_REQUIRED,
   marketSide,
+  applyExchangeHold,
+  recordHolds,
   MEDIAN_PANEL_MIN_BOOKS,
   insertSecondarySignals,
   fetchStatsLookups,
