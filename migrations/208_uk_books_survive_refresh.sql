@@ -1,7 +1,7 @@
 -- 208: UK books from The Odds API survive an API-Football refresh, and count
 -- when a pick's price is re-checked.
 --
--- STATUS: WRITTEN, NOT APPLIED (26 Dec 2026). Needs the owner's approval.
+-- STATUS: APPLIED 26 Dec 2026, 10:06 UTC, with the owner's approval. Do not re-run.
 --
 -- 1. ingest_fixture_odds() is called only by the refresh-odds edge function,
 --    which carries the ten API-Football books. It deleted from odds_latest
