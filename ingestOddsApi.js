@@ -40,6 +40,7 @@ const {
 const { planDailySpend, dailyLedger, withinDailyBudget } = require('./lib/oddsApiBudget');
 const { planPolls, leagueKeyIndex } = require('./lib/oddsApiSchedule');
 const { trackedLeagues } = require('./lib/trackedLeagues');
+const { parseExchangeLimits } = require('./lib/exchangePaper');
 const { eventMarkets, planEventPolls, prunePolls, parseEventMarkets, eventCost } = require('./lib/oddsApiEvents');
 // The API-Football ingest's change-log machinery, reused rather than restated:
 // `odds` is a price-CHANGE log, and a second writer that inserted every quote
@@ -419,6 +420,7 @@ async function main() {
   console.log(`[oddsApi] spent today: ${spentToday ?? 'unknown'} of ${dailyCeiling} credit(s)`);
 
   const rows = [];
+  const limitRows = [];
   const seenEvents = [];
   const unmatchedNames = [];
   let matched = 0, unmatchedEv = 0, polled = 0, skippedGuard = 0, stoppedOnDaily = false;
@@ -435,7 +437,8 @@ async function main() {
     try {
       res = await httpGetJson(
         `/v4/sports/${sportKey}/odds/?apiKey=${KEY}&regions=${REGIONS}` +
-        `&markets=${MARKETS}&oddsFormat=decimal`);
+        // The stake available on each exchange price, for the paper test.
+        `&markets=${MARKETS}&oddsFormat=decimal&includeBetLimits=true`);
     } catch (e) {
       console.log(`  warn ${corpusKey}: ${e.message}`);
       // A 422 on markets or regions fails EVERY league identically, so it is a
@@ -451,6 +454,9 @@ async function main() {
     polls[sportKey] = new Date().toISOString();
     const q = quotaFromHeaders(res.headers);
     if (q.remaining != null) remaining = q.remaining;
+    if (q.lastCost != null && q.lastCost > cost) {
+      console.log(`::warning::${corpusKey} cost ${q.lastCost} credit(s), expected at most ${cost}`);
+    }
     // Prefer the counter; fall back to our own arithmetic so a response with no
     // headers still advances the ledger rather than reading as a free request.
     if (q.used != null) usedNow = q.used;
@@ -473,6 +479,7 @@ async function main() {
       matched++;
       seenEvents.push({ id: ev.id, sportKey, commence: ev.commence_time, matchId });
       for (const r of parseEvent(ev)) rows.push({ ...r, match_id: matchId });
+      for (const r of parseExchangeLimits(ev)) limitRows.push({ ...r, match_id: matchId });
     }
   }
 
@@ -500,7 +507,7 @@ async function main() {
       let res;
       try {
         res = await httpGetJson(`/v4/sports/${ev.sportKey}/events/${ev.id}/odds/?apiKey=${KEY}` +
-          `&regions=${REGIONS}&markets=${EVENT_MARKETS}&oddsFormat=decimal`);
+          `&regions=${REGIONS}&markets=${EVENT_MARKETS}&oddsFormat=decimal&includeBetLimits=true`);
       } catch (e) {
         console.log(`  warn event ${ev.id}: ${e.message}`);
         if (/quota|401|422/i.test(e.message)) {
@@ -522,6 +529,7 @@ async function main() {
       const { odds, extra } = parseEventMarkets(res.json);
       for (const r of odds) rows.push({ ...r, match_id: ev.matchId, fetched_at: new Date().toISOString() });
       for (const r of extra) extraRows.push({ ...r, match_id: ev.matchId });
+      for (const r of parseExchangeLimits(res.json)) limitRows.push({ ...r, match_id: ev.matchId });
       evRows += odds.length + extra.length;
     }
     console.log(`[oddsApi] per-match: ${plan.length} due, ${asked} asked, ${evSpent} credit(s) ` +
@@ -553,10 +561,12 @@ async function main() {
   if (DRY) {
     if (rows.length) console.log(JSON.stringify(rows.slice(0, 5), null, 2));
     if (extraRows.length) console.log(JSON.stringify(extraRows.slice(0, 5), null, 2));
+    if (limitRows.length) console.log(JSON.stringify(limitRows.slice(0, 5), null, 2));
     return;
   }
   if (rows.length) await writeRows(supabase, rows);
   if (extraRows.length) await writeExtraRows(supabase, extraRows);
+  await writeExchangeLimits(supabase, limitRows, rows);
 }
 
 /**
@@ -604,6 +614,29 @@ async function writeRows(supabase, rows) {
               `${rows.length - inserted - failed} unchanged, ${conf.written} confirmed fresh` +
               (failed ? `, ${failed} FAILED` : ''));
   if (failed) throw new Error(`oddsApi[insert]: ${failed} row(s) failed`);
+}
+
+/**
+ * Stake available on each exchange price, for the paper test (migration 209).
+ * Best-effort: it can never fail the odds run. Exchange quotes arriving with no
+ * stake at all means the feed has stopped sending the field, so say so.
+ */
+async function writeExchangeLimits(supabase, limitRows, rows) {
+  if (!limitRows.length) {
+    if (rows.some(r => r.bookmaker === 'smarkets' || r.bookmaker === 'matchbook' || r.bookmaker === 'betfair_ex_uk')) {
+      console.log('[oddsApi] warn: exchange prices came back with no stake available (bet_limit)');
+    }
+    return;
+  }
+  const latest = new Map(limitRows.map(r =>
+    [`${r.match_id}|${r.bookmaker}|${r.market}|${r.market_line ?? ''}|${r.selection}`, r]));
+  const all = [...latest.values()];
+  for (let i = 0; i < all.length; i += 500) {
+    const { error } = await supabase.from('exchange_limits')
+      .upsert(all.slice(i, i + 500), { onConflict: 'match_id,bookmaker,market,market_line,selection' });
+    if (error) { console.log(`[oddsApi] warn: exchange_limits not saved (${error.message})`); return; }
+  }
+  console.log(`[oddsApi] stake available saved for ${all.length} exchange price(s)`);
 }
 
 /**

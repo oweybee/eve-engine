@@ -317,6 +317,18 @@ jobs:
         timeout-minutes: 2
         run: node paperTradeTotals.js
 
+      # The UK exchange price test (migration 209), PAPER ONLY. Writes
+      # `exchange_paper_trades` and nothing else. The repo variable
+      # EXCHANGE_PAPER=off stops it.
+      - name: Paper-trade UK exchange prices
+        id: paper_exchange
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          EXCHANGE_PAPER: ${{ vars.EXCHANGE_PAPER }}
+        run: node paperTradeExchange.js
+
       # ELO ladder feeds the in-play half-time supermodel (computeInplayValues
       # Stage 2). Self-gates on ELO_REFRESH_HOURS so it only fully recomputes a
       # few times a day, not every 5-minute tick.
@@ -462,6 +474,7 @@ jobs:
           add "integrity (verifyIntegrity.js)"                       "${{ steps.integrity.outcome }}"
           add "settle-results (fetchResults.js)"                     "${{ steps.results.outcome }}"
           add "paper-totals (paperTradeTotals.js)"                   "${{ steps.paper_totals.outcome }}"
+          add "paper-exchange (paperTradeExchange.js)"               "${{ steps.paper_exchange.outcome }}"
           add "elo ladder (computeElo.js)"                           "${{ steps.elo.outcome }}"
           add "in-play baselines (captureBaseline.js)"               "${{ steps.baseline.outcome }}"
           add "suggested accas (recordAccas.js)"                     "${{ steps.accas.outcome }}"
