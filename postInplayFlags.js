@@ -37,7 +37,7 @@
 const { createClient } = require('@supabase/supabase-js');
 const { postWebhook, postWebhookFiles, channelEnabled } = require('./lib/discordClient');
 const { flagCard } = require('./lib/discordCards');
-const { newFlags, flagPost, withCard } = require('./lib/inplayFlags');
+const { newFlags, flagPost, withCard, readyToPost } = require('./lib/inplayFlags');
 const { xEligible, xFlagText, leaguesFrom, FRAMES } = require('./lib/inplayFlagsX');
 const { postTweet, uploadImage, getXConfig } = require('./lib/xClient');
 const { mayPost } = require('./lib/xGuard');
@@ -116,16 +116,20 @@ async function postedFor(supabase, matchIds) {
   return map;
 }
 
+// When this run first saw each match's current score. See lib/inplayFlags.settled.
+const SCORE_SEEN = new Map();
+
 async function pass(supabase, webhook, { discord = true, x = false } = {}) {
   const gate = await getJson('/api/inplay/live');
   if (!gate?.live) return { live: false, posted: 0 };
 
   const board = await getJson('/api/inplay');
-  const tracker = Array.isArray(board?.tracker) ? board.tracker : [];
+  const live = Array.isArray(board?.tracker) ? board.tracker : [];
+  const tracker = readyToPost(live, SCORE_SEEN);
   const posted = await postedFor(supabase, tracker.map(m => m.id));
   if (CARD_ON) await loadTeamColors(supabase, tracker).catch(e => console.log(`[inplayFlags] team colours: ${e.message}`));
   const todo = discord ? newFlags(tracker, posted).slice(0, MAX_POSTS_PER_PASS) : [];
-  console.log(`[inplayFlags] ${tracker.length} live match(es), ${todo.length} new flag(s)`);
+  console.log(`[inplayFlags] ${live.length} live match(es), ${live.length - tracker.length} waiting on a fresh goal, ${todo.length} new flag(s)`);
 
   let sent = 0;
   for (const { match, flag, key } of todo) {
