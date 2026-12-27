@@ -175,4 +175,42 @@ t('a filtered flag is not posted and does not use up the match cap', () => {
   assert.deepStrictEqual(newFlags([m], new Map()).map(x => x.key), ['goals-due:match']);
 });
 
+const { settled, withoutStaleShots, readyToPost, SETTLE_MINUTES } = require('./lib/inplayFlags');
+const goal = (side, minute, extra = {}) => ({ kind: 'goal', side, minute, elapsed: minute, extra: null, player: 'X', ...extra });
+
+t('a goal that has just gone in holds the post; five minutes later it goes', () => {
+  // Charlton 1-0 Southampton, 26 Dec 2026: goal 24', posted 25'.
+  const m = match({ homeGoals: 1, awayGoals: 0, minute: 25, events: [goal('home', 24)], flags: [flag('fav-trailing', 'away')] });
+  assert.strictEqual(readyToPost([m], new Map()).length, 0);
+  assert.strictEqual(readyToPost([{ ...m, minute: 24 + SETTLE_MINUTES }], new Map()).length, 1);
+});
+
+t('with no goal event to time, the same score must be seen for five minutes', () => {
+  const seen = new Map(); const m = match({ events: [] });
+  assert(!settled(m, seen, 0));
+  assert(!settled(m, seen, 4 * 60000));
+  assert(settled(m, seen, 5 * 60000));
+  assert(!settled({ ...m, awayGoals: 2 }, seen, 6 * 60000));   // a new goal restarts the wait
+  assert(!settled(m, seen, 7 * 60000));                        // so does one taken back
+});
+
+t('0-0 never waits, and a first-half goal is settled once the second half starts', () => {
+  assert(settled(match({ awayGoals: 0, events: [] })));
+  assert(settled(match({ period: '2H', minute: 46, events: [goal('away', 47, { elapsed: 45, extra: 2 })] })));
+  assert(!settled(match({ period: 'HT', minute: 45, events: [goal('away', 47, { elapsed: 45, extra: 2 })] })));
+});
+
+t('no card can show a goal beside 0 shots on target', () => {
+  const m = match({ homeGoals: 1, awayGoals: 0, flags: [flag('pressure', 'away'), flag('fav-trailing', 'away')],
+    stats: { home: { shots: 1, shotsOn: 0, xg: 0.07, possession: 51 }, away: { shots: 4, shotsOn: 2, xg: 0.44, possession: 49 } } });
+  const out = withoutStaleShots(m);
+  assert.strictEqual(out.stats.home.shotsOn, null);
+  assert.strictEqual(out.stats.away.xg, null);
+  assert.strictEqual(out.stats.home.possession, 51);
+  assert.deepStrictEqual(out.flags.map(f => f.kind), ['fav-trailing']);
+  // an own goal really can come with 0 on target
+  const og = { ...m, events: [goal('home', 20, { ownGoal: true })] };
+  assert.strictEqual(withoutStaleShots(og).stats.home.shotsOn, 0);
+});
+
 console.log(`\n${n} passed`);
