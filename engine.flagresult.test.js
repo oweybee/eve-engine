@@ -3,9 +3,8 @@
 
 process.env.DISCORD_POSTING_ENABLED = '0';
 const assert = require('assert');
-const { mainFlag, finishedMatch, grade, resultLine, resultPost, xResultText, byLeague, RESULT_FRAMES } = require('./lib/flagResult');
-const { flagResultCard, layout } = require('./lib/flagResultCard');
-const { tally, historyWithResult } = require('./lib/flagHistory');
+const { mainFlag, finishedMatch, grade, resultLine, resultStory, resultPost, xResultText, byLeague, RESULT_FRAMES } = require('./lib/flagResult');
+const { flagResultCard } = require('./lib/flagResultCard');
 const { skeletonOf, SIMILARITY_WINDOW } = require('./lib/xGuard');
 
 let n = 0;
@@ -66,36 +65,34 @@ t('the line says what happened, miss or not', () => {
   const line = (h, a, ev, key, min) => { const m = done(h, a, ev), f = flag(key, min); return resultLine(m, f, grade(m, f)); };
   assert.strictEqual(line(3, 1, '10a 59h 60h 67h', 'fav-trailing:home', 20), 'Everton came back to win 3-1.');
   assert.strictEqual(line(1, 2, '10h 59a 60a', 'fav-trailing:away', 20), 'Sunderland came back to win 2-1.');
-  assert.strictEqual(line(0, 2, '41a 70a', 'fav-trailing:home', 42), "Everton didn't turn it round.");
-  assert.strictEqual(line(0, 1, '30a', 'pressure:home', 29), 'Everton pushed. No goal came.');
-  assert.strictEqual(line(1, 1, '45+1a 60h', 'pressure:away', 33), "Sunderland got their goal on 45+1'.");
+  assert.strictEqual(line(0, 2, '41a 70a', 'fav-trailing:home', 42), "Everton couldn't come back.");
+  assert.strictEqual(line(0, 1, '30a', 'pressure:home', 29), 'Everton never scored.');
+  assert.strictEqual(line(1, 1, '45+1a 60h', 'pressure:away', 33), 'Sunderland got their goal.');
   assert.strictEqual(line(0, 1, '20hr 60a', 'red-card:home:1', 21), 'Everton lost it with ten men.');
   assert.strictEqual(line(0, 0, '', 'goals-due:match', 30), 'It finished 0-0.');
   assert.strictEqual(line(1, 0, '71h', 'goals-due:match', 31), "The first goal took until 71'.");
 });
 
-t('this match is in the count exactly once', () => {
-  const rows = Array.from({ length: 60 }, (_, i) => ({ match_id: `x${i}`, flag_key: 'fav-trailing:home', kind: 'fav-trailing', est_minute: 20, outcome: i < 30 ? 'yes' : 'no' }));
-  const arg = { kind: 'fav-trailing', minute: 20, name: 'Everton', outcome: 'no', matchId: 'm1', flagKey: 'fav-trailing:home' };
-  const fresh = historyWithResult(tally(rows), arg);
-  assert.deepStrictEqual([fresh.yes, fresh.n], [30, 61]);
-  assert(fresh.answer.includes("one of the 31 that didn't"));
-  const graded = historyWithResult(tally([...rows, { ...rows[59], match_id: 'm1' }]), arg);
-  assert.deepStrictEqual([graded.yes, graded.n], [30, 61]);
+t('the two steps split the match at the moment we posted', () => {
+  const st = (h, a, ev, key, min) => resultStory(done(h, a, ev), flag(key, min));
+  // Tottenham 1-1 Brighton, 29 Dec: both goals came first. "No goal" beside 1-1 confused Owen.
+  assert.deepStrictEqual(st(1, 1, '4h 33a', 'pressure:away', 39),
+    { at: '39 mins', then: 'Sunderland were creating most of the chances.', scoreThen: '1-1', after: ['No more goals.'] });
+  const m = done(1, 1, '4h 33a'), f = flag('pressure:away', 39);
+  assert.strictEqual(resultLine(m, f, 'no'), "Sunderland didn't score again.");
+  assert.deepStrictEqual(st(3, 1, '10a 59h 60h 67h', 'fav-trailing:home', 20).after, ["Everton scored on 59', 60' and 67'."]);
+  assert.strictEqual(st(0, 2, '44a 70a', 'fav-trailing:home', 42).scoreThen, '0-1');      // the goal that raised it
+  assert.strictEqual(st(2, 1, '20a 24h 60h', 'fav-trailing:home', 25).scoreThen, '0-1');  // level by the estimate, behind when posted
+  assert.deepStrictEqual(st(0, 0, '', 'goals-due:match', 30), { at: '30 mins', then: 'Goals were expected, but nobody had scored.', scoreThen: '0-0', after: ['No goals.'] });
+  assert.strictEqual(st(0, 1, '20hr 60a 80hr', 'red-card:home:1', 21).then, 'Everton were down to ten men.');
 });
 
 t('posts carry no dash, no link on X, and more shapes than the guard remembers', () => {
   const m = done(0, 2, '41a 70a'), f = flag('fav-trailing:home', 42), line = resultLine(m, f, 'no');
   const shapes = RESULT_FRAMES.map((_, i) => xResultText(m, f, line, i));
   assert(new Set(shapes.map(skeletonOf)).size > SIMILARITY_WINDOW);
-  for (const s of [...shapes, JSON.stringify(resultPost(m, f, line, null))]) assert(!/[–—]/.test(s), s);
+  for (const s of [...shapes, JSON.stringify(resultPost(m, f, line))]) assert(!/[–—]/.test(s), s);
   for (const s of shapes) { assert(!/https?:/.test(s)); assert(s.length <= 280, `${s.length}`); }
-});
-
-t('events stay on the timeline and clear of each other', () => {
-  const m = done(0, 5, '84a 86a 87a 89a 90+3a');
-  const { placed } = layout(m.events, 85, 'home');
-  placed.forEach((e, i) => { assert(e.x <= 888 - 24 && e.x > 0); if (i) assert(e.x - placed[i - 1].x >= 52 - 1e-9); });
 });
 
 // ── the pass, with every outside call faked ─────────────────────────────────
@@ -134,7 +131,7 @@ function fakeDb(tables) {
   const getFixtures = async ids => { assert.deepStrictEqual(ids, ['9']); return new Map([['9', fixture(0, 2, '41a 70a')]]); };
   const db = fakeDb(tables);
   assert.strictEqual(await endedPass(db, 'hook', { now: NOW, getFixtures }), 1);
-  assert(sentPosts[0].embeds[0].title.includes("Everton didn't turn it round."));
+  assert(sentPosts[0].embeds[0].title.includes("Everton couldn't come back."));
   assert(db.writes.every(w => w[1] === 'inplay_flag_x_posts'), 'the follow-up must never write to inplay_flag_posts');
   ok('a miss is posted, and its ledger row stays out of the graded flags table');
 
@@ -148,8 +145,9 @@ function fakeDb(tables) {
   assert.strictEqual(await endedPass(old, 'hook', { now: NOW, getFixtures: async () => assert.fail('too late') }), 0);
   ok('nothing is asked before a match can be over, or posted hours after it');
 
-  const png = await flagResultCard(done(1, 3, '20hr 22a 50a 60h 88a'), flag('red-card:home:1', 21), 'Everton lost it with ten men.');
+  const redM = done(1, 3, '20hr 22a 50a 60h 88a'), redF = flag('red-card:home:1', 21);
+  const png = await flagResultCard(redM, redF, 'Everton lost it with ten men.', resultStory(redM, redF));
   assert.deepStrictEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1080, 1350]);
-  ok('the card draws at 1080x1350, with or without a count');
+  ok('the card draws at 1080x1350');
   console.log(`\n${n} passed`);
 })().catch(e => { console.error(e); process.exit(1); });
