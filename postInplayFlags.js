@@ -56,7 +56,7 @@ const { mainFlag, finishedMatch, grade, resultLine, resultPost, xResultText, byL
 const { flagResultCard } = require('./lib/flagResultCard');
 const apiQuota = require('./lib/apiFootballQuota');
 const { chunk } = require('./lib/matchEvents');
-const { newFlags, flagPost, withCard, readyToPost } = require('./lib/inplayFlags');
+const { newFlags, flagPost, withCard, readyToPost, clockPossible } = require('./lib/inplayFlags');
 const { xEligible, xFlagText, xLinkReply, leaguesFrom, FRAMES } = require('./lib/inplayFlagsX');
 const { postTweet, uploadImage, getXConfig } = require('./lib/xClient');
 const { mayPost } = require('./lib/xGuard');
@@ -149,12 +149,17 @@ async function pass(supabase, webhook, { discord = true, x = false } = {}) {
 
   const board = await getJson('/api/inplay');
   const live = Array.isArray(board?.tracker) ? board.tracker : [];
-  const tracker = readyToPost(live, SCORE_SEEN).map(cleanMatch);
+  const settledRows = readyToPost(live, SCORE_SEEN).map(cleanMatch);
+  const { data: starts, error: kErr } = await supabase.from('matches').select('id, kickoff_at').in('id', settledRows.map(m => m.id));
+  if (kErr) console.log(`[inplayFlags] kick-off read failed (${kErr.message})`);
+  const kickoff = new Map((starts ?? []).map(r => [r.id, r.kickoff_at]));
+  const tracker = settledRows.filter(m => clockPossible(m, kickoff.get(m.id)));
+  if (tracker.length < settledRows.length) console.log(`[inplayFlags] ${settledRows.length - tracker.length} match(es) held: clock ahead of kick-off`);
   HISTORY ??= await loadHistory(supabase);
   const posted = await postedFor(supabase, tracker.map(m => m.id));
   if (CARD_ON) await loadTeamColors(supabase, tracker).catch(e => console.log(`[inplayFlags] team colours: ${e.message}`));
   const todo = discord ? newFlags(tracker, posted).slice(0, MAX_POSTS_PER_PASS) : [];
-  console.log(`[inplayFlags] ${live.length} live match(es), ${live.length - tracker.length} waiting on a fresh goal, ${todo.length} new flag(s)`);
+  console.log(`[inplayFlags] ${live.length} live match(es), ${live.length - settledRows.length} waiting on a fresh goal, ${todo.length} new flag(s)`);
 
   let sent = 0;
   for (const { match, flag, key } of todo) {

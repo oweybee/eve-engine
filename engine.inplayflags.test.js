@@ -175,7 +175,7 @@ t('a filtered flag is not posted and does not use up the match cap', () => {
   assert.deepStrictEqual(newFlags([m], new Map()).map(x => x.key), ['goals-due:match']);
 });
 
-const { settled, withoutStaleShots, readyToPost, SETTLE_MINUTES } = require('./lib/inplayFlags');
+const { settled, clockPossible, withoutStaleShots, readyToPost, SETTLE_MINUTES } = require('./lib/inplayFlags');
 const goal = (side, minute, extra = {}) => ({ kind: 'goal', side, minute, elapsed: minute, extra: null, player: 'X', ...extra });
 
 t('a goal that has just gone in holds the post; five minutes later it goes', () => {
@@ -198,6 +198,16 @@ t('0-0 never waits, and a first-half goal is settled once the second half starts
   assert(settled(match({ awayGoals: 0, events: [] })));
   assert(settled(match({ period: '2H', minute: 46, events: [goal('away', 47, { elapsed: 45, extra: 2 })] })));
   assert(!settled(match({ period: 'HT', minute: 45, events: [goal('away', 47, { elapsed: 45, extra: 2 })] })));
+});
+
+t('a clock ahead of real time is not believed', () => {
+  const ko = '2026-12-29T19:45:00Z', at = min => Date.parse(ko) + min * 60000;
+  assert(!clockPossible(match({ minute: 32 }), ko, at(2)));                       // Norwich v Charlton
+  assert(!clockPossible(match({ minute: null, period: 'HT' }), ko, at(2)));
+  assert(clockPossible(match({ minute: 32 }), ko, at(31)));
+  assert(clockPossible(match({ minute: 45, period: 'HT' }), ko, at(47)));
+  assert(clockPossible(match({ minute: 20 }), ko, at(60)));                       // late start
+  assert(clockPossible(match({ minute: 32 }), null, at(2)));
 });
 
 t('no card can show a goal beside 0 shots on target', () => {
