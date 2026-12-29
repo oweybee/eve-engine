@@ -40,7 +40,7 @@
  *   X_INPLAY_LINK_REPLY          '1' replies to each X post with its tagged match link (default off: X bills link posts at a higher rate)
  *   X_INPLAY_DAILY_CAP           X posts per UK day (default 6)
  *   X_INPLAY_LEAGUES             API-Football league ids for X (default: 14 leagues, see lib/inplayFlagsX)
- *   INPLAY_RESULTS               '0' stops the full-time follow-ups
+ *   INPLAY_RESULTS               '1' posts the full-time follow-ups (paused by default)
  *   API_FOOTBALL_KEY             needed for the follow-ups; without it they are skipped
  *   X_INPLAY_RESULTS_CAP         follow-ups on X per UK day (default 2, inside X_INPLAY_DAILY_CAP)
  *   SITE_URL                     default https://maxedge.live
@@ -65,7 +65,8 @@ const { mayPost } = require('./lib/xGuard');
 const xEnabled = () => process.env.X_INPLAY_ENABLED === '1';
 const X_DAILY_CAP = Number(process.env.X_INPLAY_DAILY_CAP) || 6;
 const X_MAX_PER_PASS = 2;
-const RESULTS_ON = process.env.INPLAY_RESULTS !== '0';
+// Paused 29 Dec 2026: Owen could not follow the first card. Back on when the redraw is approved.
+const RESULTS_ON = process.env.INPLAY_RESULTS === '1';
 const X_RESULTS_CAP = process.env.X_INPLAY_RESULTS_CAP ? Number(process.env.X_INPLAY_RESULTS_CAP) : 2;
 const ENDED_DISCORD = 'ended:discord', ENDED_X = 'ended:x';
 
