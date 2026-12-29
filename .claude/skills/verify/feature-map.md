@@ -32,7 +32,7 @@ measured.
 | `hit-zone` | 19 7 * * * | `scripts/inplayHitZone.js` |
 | `ingest-match-results` | 20 6,23 * * * · 20 17 * * 1 | `ingestMatchResults.js` |
 | `injuries` | 23 */3 * * * | `fetchInjuries.js` |
-| `inplay-flags` | */15 * * * * | `postInplayFlags.js` (waits 5 min after a goal: `lib/inplayFlags.settled`, card `lib/flagCard`, past results `lib/flagHistory`, names and dashes `lib/flagText`, full-time follow-up `lib/flagResult` + `lib/flagResultCard`; tests `engine.inplayflags.test.js` `engine.flagresult.test.js`) |
+| `inplay-flags` | */15 * * * * | `postInplayFlags.js` (waits 5 min after a goal: `lib/inplayFlags.settled`, card `lib/flagCard`, past results `lib/flagHistory`, names and dashes `lib/flagText`, full-time follow-up `lib/flagResult` + `lib/flagResultCard`, nightly picture `lib/flagNightCard` (X takes turns by UK date: `nightVariant`); tests `engine.inplayflags.test.js` `engine.flagresult.test.js`) |
 | `lineups` | */5 * * * * | `fetchLineups.js` |
 | `match-events` | 7,37 * * * * | `fetchMatchEvents.js` |
 | `plan-day` | 0 5 * * * | `planDay.js` |
