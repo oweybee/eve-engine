@@ -51,7 +51,7 @@ t('a post carries the score, the clock and the flag sentence, and links the matc
   const m = match();
   const p = flagPost(m, flag('red-card', 'away', { detail: 'R. James sent off (34\'). Chelsea down to 10 men.' }));
   const e = p.embeds[0];
-  assert(e.description.includes('Arsenal 0–1 Chelsea'));
+  assert(e.description.includes('Arsenal 0-1 Chelsea'));
   assert(e.description.includes("34'"));
   assert(e.description.includes('R. James sent off'));
   assert.strictEqual(e.url, `https://maxedge.live/match/${m.id}?utm_source=discord&utm_medium=organic&utm_campaign=inplay-flag`);
@@ -76,7 +76,7 @@ t('banned words refuse the post rather than soften it', () => {
 t('the card rides as the embed image and the text survives', () => {
   const p = withCard(flagPost(match(), flag('red-card', 'away')), 'flag.png');
   assert.strictEqual(p.embeds[0].image.url, 'attachment://flag.png');
-  assert(p.embeds[0].description.includes('Arsenal 0–1 Chelsea'));
+  assert(p.embeds[0].description.includes('Arsenal 0-1 Chelsea'));
   assert.deepStrictEqual(p.allowed_mentions, { parse: [] });
 });
 
@@ -213,4 +213,73 @@ t('no card can show a goal beside 0 shots on target', () => {
   assert.strictEqual(withoutStaleShots(og).stats.home.shotsOn, 0);
 });
 
-console.log(`\n${n} passed`);
+// ── the card, the history line and the copy fixes (28 Dec 2026) ─────────────
+const { cleanMatch, plainDashes, clubDisplay } = require('./lib/flagText');
+const { tally, historyFor, loadHistory, periodOf, MIN_GAMES } = require('./lib/flagHistory');
+const { flagCard, headline } = require('./lib/flagCard');
+const { xLinkReply } = require('./lib/inplayFlagsX');
+
+t('names are not shouted and no dash but a hyphen survives', () => {
+  assert.strictEqual(clubDisplay('GIL Vicente'), 'Gil Vicente');
+  assert.strictEqual(clubDisplay('PSV Eindhoven'), 'PSV Eindhoven');
+  const m = cleanMatch(match({ homeTeam: 'GIL Vicente', flags: [flag('pressure', 'home', { detail: 'GIL Vicente: 4 shots, still level at 1–1.' })] }));
+  assert.strictEqual(m.flags[0].detail, 'Gil Vicente: 4 shots, still level at 1-1.');
+  assert(!/[–—]/.test(plainDashes('0–0 at 30 — so far')));
+});
+
+const graded = (kind, minute, outcome, n) => Array.from({ length: n }, () => ({ kind, est_minute: minute, outcome }));
+t('history counts finished games from the same part of the match only', () => {
+  const table = tally([...graded('pressure', 30, 'yes', 40), ...graded('pressure', 40, 'no', 20),
+    ...graded('pressure', 30, 'pending', 9), ...graded('pressure', 30, 'void', 9), ...graded('pressure', 70, 'no', 80)]);
+  const got = historyFor(table, match({ minute: 44 }), flag('pressure', 'home'));
+  assert.deepStrictEqual([got.yes, got.n], [40, 60]);
+  assert.strictEqual(historyFor(table, match({ minute: 70, period: '2H' }), flag('pressure', 'home')).n, 80);
+  // first-half stoppage time is still the first half
+  assert.strictEqual(periodOf(47, '1H'), '1H');
+  assert.strictEqual(periodOf(46, '2H'), '46-60');
+});
+
+t('too few games, an unknown flag or no table says nothing', () => {
+  const table = tally(graded('red-card', 30, 'yes', MIN_GAMES - 1));
+  assert.strictEqual(historyFor(table, match(), flag('red-card', 'home')), null);
+  assert.strictEqual(historyFor(table, match(), flag('drift', 'home')), null);
+  assert.strictEqual(historyFor(null, match(), flag('pressure', 'home')), null);
+});
+
+t('no history or headline tells anyone what to do', () => {
+  const table = tally(['fav-trailing', 'pressure', 'red-card', 'goals-due'].flatMap(k => graded(k, 30, 'yes', 60)));
+  for (const k of ['fav-trailing', 'pressure', 'red-card', 'goals-due']) {
+    const f = flag(k, k === 'goals-due' ? null : 'home', { detail: 'x' }), m = match({ preGoals: 3.1 });
+    const hist = historyFor(table, m, f);
+    const words = `${headline(m, f, { home: 'Arsenal', away: 'Chelsea' })} ${hist.question} ${hist.answer}`.toLowerCase();
+    for (const banned of ['bet', 'value', 'edge', 'pick', 'will score', 'odds']) assert(!new RegExp(`\\b${banned}\\b`).test(words), `${k}: ${banned}`);
+    assert(!/[–—]/.test(words));
+    assert(flagPost(m, f, hist).embeds[0].description.includes('60 of 60'));
+  }
+});
+
+t('the headline follows the score', () => {
+  const names = { home: 'Arsenal', away: 'Chelsea' };
+  assert.strictEqual(headline(match({ awayGoals: 0 }), flag('pressure', 'home'), names), 'All Arsenal. Still 0-0.');
+  assert.strictEqual(headline(match(), flag('pressure', 'home'), names), 'All Arsenal. Still behind.');
+  assert.strictEqual(headline(match(), flag('red-card', 'away'), names), 'Chelsea lead with ten men and 56 minutes left.');
+  assert.strictEqual(headline(match({ events: [{ kind: 'red', side: 'home' }, { kind: 'red', side: 'home' }] }), flag('red-card', 'home'), names),
+    'Arsenal trail with nine men and 56 minutes left.');
+});
+
+t('the X link reply goes to the match page and says where it came from', () => {
+  const s = xLinkReply(match());
+  assert(s.includes('/match/11111111-1111-1111-1111-111111111111?utm_source=x&utm_medium=organic&utm_campaign=inplay-flag'));
+});
+
+(async () => {
+  const png = buf => buf.subarray(1, 4).toString() === 'PNG' && [buf.readUInt32BE(16), buf.readUInt32BE(20)].join('x') === '1080x1350';
+  for (const k of ['fav-trailing', 'pressure', 'red-card', 'goals-due', 'drift']) {
+    // Every figure missing: the card still draws, from the sentence alone.
+    assert(png(await flagCard(match({ league: null }), flag(k, k === 'goals-due' ? null : 'home'))), k);
+  }
+  n++; console.log(`ok ${n} every flag draws a 1080x1350 card, even with no figures behind it`);
+  assert.strictEqual((await loadHistory({ from: () => ({ select() { return this; }, order() { return this; }, range: async () => ({ error: { message: 'down' } }) }) })).size, 0);
+  n++; console.log(`ok ${n} a failed history read posts without the line`);
+  console.log(`\n${n} passed`);
+})().catch(e => { console.error(e); process.exit(1); });

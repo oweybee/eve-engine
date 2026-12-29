@@ -62,5 +62,6 @@ jobs:
           X_ACCESS_TOKEN_SECRET:     ${{ secrets.X_ACCESS_TOKEN_SECRET }}
           X_INPLAY_DAILY_CAP:        ${{ vars.X_INPLAY_DAILY_CAP }}
           X_INPLAY_LEAGUES:          ${{ vars.X_INPLAY_LEAGUES }}
+          X_INPLAY_LINK_REPLY:       ${{ vars.X_INPLAY_LINK_REPLY }}
           DRY_RUN:                   ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && '1' || '' }}
         run: node postInplayFlags.js

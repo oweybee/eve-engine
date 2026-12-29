@@ -25,9 +25,10 @@
  *   DISCORD_POSTING_ENABLED      must be exactly '1', the shared kill switch
  *   INPLAY_FLAGS_LOOP_MIN        how long one run lives (default 25)
  *   INPLAY_FLAGS_POLL_SEC        seconds between passes (default 180)
- *   INPLAY_FLAGS_CARD            '0' posts text only (default: square image card)
+ *   INPLAY_FLAGS_CARD            '0' posts text only (default: 4:5 image card)
  *   X_INPLAY_ENABLED             '1' also posts the alert flags to X (own switch)
  *   X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN, X_ACCESS_TOKEN_SECRET
+ *   X_INPLAY_LINK_REPLY          '1' replies to each X post with its tagged match link (default off: X bills link posts at a higher rate)
  *   X_INPLAY_DAILY_CAP           X posts per UK day (default 6)
  *   X_INPLAY_LEAGUES             API-Football league ids for X (default: 14 leagues, see lib/inplayFlagsX)
  *   SITE_URL                     default https://maxedge.live
@@ -36,9 +37,11 @@
 
 const { createClient } = require('@supabase/supabase-js');
 const { postWebhook, postWebhookFiles, channelEnabled } = require('./lib/discordClient');
-const { flagCard } = require('./lib/discordCards');
+const { flagCard } = require('./lib/flagCard');
+const { cleanMatch } = require('./lib/flagText');
+const { loadHistory, historyFor } = require('./lib/flagHistory');
 const { newFlags, flagPost, withCard, readyToPost } = require('./lib/inplayFlags');
-const { xEligible, xFlagText, leaguesFrom, FRAMES } = require('./lib/inplayFlagsX');
+const { xEligible, xFlagText, xLinkReply, leaguesFrom, FRAMES } = require('./lib/inplayFlagsX');
 const { postTweet, uploadImage, getXConfig } = require('./lib/xClient');
 const { mayPost } = require('./lib/xGuard');
 
@@ -55,7 +58,7 @@ const CARD_ON = process.env.INPLAY_FLAGS_CARD !== '0';
 // a failed read just leaves the neutral disc.
 const TEAM_COLORS = new Map();
 async function loadTeamColors(supabase, tracker) {
-  const names = [...new Set(tracker.flatMap(m => [m.homeTeam, m.awayTeam]).filter(n => n && !TEAM_COLORS.has(n)))];
+  const names = [...new Set(tracker.flatMap(m => [m.homeFeedName, m.awayFeedName]).filter(n => n && !TEAM_COLORS.has(n)))];
   if (!names.length) return;
   const { data, error } = await supabase.from('lineups').select('team_name, team_colors')
     .in('team_name', names).not('team_colors', 'is', null).order('fetched_at', { ascending: false }).limit(names.length * 12);
@@ -71,16 +74,18 @@ async function loadTeamColors(supabase, tracker) {
     TEAM_COLORS.set(n, best ? JSON.parse(best[0]) : null);
   }
 }
-const cardOpts = m => ({ colors: { home: TEAM_COLORS.get(m.homeTeam) ?? null, away: TEAM_COLORS.get(m.awayTeam) ?? null } });
+// What happened after earlier flags, read once per run (lib/flagHistory).
+let HISTORY = null;
+const cardOpts = (m, f) => ({ history: historyFor(HISTORY, m, f), colors: { home: TEAM_COLORS.get(m.homeFeedName) ?? null, away: TEAM_COLORS.get(m.awayFeedName) ?? null } });
 
 /**
- * Post the square card with the embed; if the card cannot be drawn, post the
+ * Post the card with the embed; if the card cannot be drawn, post the
  * text embed alone. A failed render must never cost the post itself.
  */
 async function send(webhook, match, flag, payload) {
   if (!CARD_ON) return postWebhook(webhook, payload);
   let png = null;
-  try { png = await flagCard(match, flag, cardOpts(match)); }
+  try { png = await flagCard(match, flag, cardOpts(match, flag)); }
   catch (e) { console.log(`[inplayFlags] card render failed (${e.message}), posting text only`); }
   if (!png) return postWebhook(webhook, payload);
   return postWebhookFiles(webhook, withCard(payload, 'flag.png'), [{
@@ -125,7 +130,8 @@ async function pass(supabase, webhook, { discord = true, x = false } = {}) {
 
   const board = await getJson('/api/inplay');
   const live = Array.isArray(board?.tracker) ? board.tracker : [];
-  const tracker = readyToPost(live, SCORE_SEEN);
+  const tracker = readyToPost(live, SCORE_SEEN).map(cleanMatch);
+  HISTORY ??= await loadHistory(supabase);
   const posted = await postedFor(supabase, tracker.map(m => m.id));
   if (CARD_ON) await loadTeamColors(supabase, tracker).catch(e => console.log(`[inplayFlags] team colours: ${e.message}`));
   const todo = discord ? newFlags(tracker, posted).slice(0, MAX_POSTS_PER_PASS) : [];
@@ -133,7 +139,7 @@ async function pass(supabase, webhook, { discord = true, x = false } = {}) {
 
   let sent = 0;
   for (const { match, flag, key } of todo) {
-    const payload = flagPost(match, flag);
+    const payload = flagPost(match, flag, historyFor(HISTORY, match, flag));
     if (DRY_RUN) { console.log(JSON.stringify({ key, ...payload.embeds[0] })); continue; }
 
     const { error: claimErr } = await supabase.from('inplay_flag_posts').insert({ match_id: match.id, flag_key: key });
@@ -231,7 +237,7 @@ async function xPass(supabase, tracker) {
     if (DRY_RUN) { console.log(`[inplayFlags:x] would post:\n${pick.text}`); continue; }
 
     let png;
-    try { png = await flagCard(match, flag, cardOpts(match)); }
+    try { png = await flagCard(match, flag, cardOpts(match, flag)); }
     catch (e) { console.log(`[inplayFlags:x] card failed (${e.message}), skipping X for ${key}`); continue; }
 
     const { error: claimErr } = await supabase.from('inplay_flag_x_posts')
@@ -246,6 +252,11 @@ async function xPass(supabase, tracker) {
       sent++; ctx.today++; ctx.recent.unshift(pick.skeleton);
       await supabase.from('inplay_flag_x_posts').update({ external_msg_id: res.message_id })
         .eq('match_id', match.id).eq('flag_key', key);
+      if (process.env.X_INPLAY_LINK_REPLY === '1') {
+        // The post is already out and ledgered, so a failed reply costs only the link.
+        try { await postTweet(xLinkReply(match), { replyTo: res.message_id }); }
+        catch (e) { console.log(`[inplayFlags:x] link reply failed (${e.message}) ${key}`); }
+      }
     } catch (e) {
       // A refusal (bad key, 429, failed upload) proves nothing went out:
       // release the claim. A timeout proves nothing either way: keep it.
