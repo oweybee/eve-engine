@@ -19,6 +19,15 @@
  * is released; a timeout proves nothing either way, so it stands. One withheld
  * post beats one duplicate, the same contract postToDiscord keeps.
  *
+ * ── HOW IT ENDED ────────────────────────────────────────────────────────────
+ *
+ * At full time each flagged match gets one follow-up (lib/flagResult), whatever
+ * the result was. The final goals come straight from API-Football, one call for
+ * up to 20 matches, because match_events lands hours after the whistle. Its
+ * ledger rows live in inplay_flag_x_posts, NOT inplay_flag_posts: every row in
+ * the latter is graded as a flag by v_inplay_flag_outcomes and would be listed
+ * in the public next-day recap.
+ *
  * Env:
  *   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
  *   DISCORD_WEBHOOK_INPLAY       the #in-play channel's webhook (secret)
@@ -31,6 +40,9 @@
  *   X_INPLAY_LINK_REPLY          '1' replies to each X post with its tagged match link (default off: X bills link posts at a higher rate)
  *   X_INPLAY_DAILY_CAP           X posts per UK day (default 6)
  *   X_INPLAY_LEAGUES             API-Football league ids for X (default: 14 leagues, see lib/inplayFlagsX)
+ *   INPLAY_RESULTS               '0' stops the full-time follow-ups
+ *   API_FOOTBALL_KEY             needed for the follow-ups; without it they are skipped
+ *   X_INPLAY_RESULTS_CAP         follow-ups on X per UK day (default 2, inside X_INPLAY_DAILY_CAP)
  *   SITE_URL                     default https://maxedge.live
  *   DRY_RUN=1                    read and print, post nothing, write nothing
  */
@@ -39,7 +51,11 @@ const { createClient } = require('@supabase/supabase-js');
 const { postWebhook, postWebhookFiles, channelEnabled } = require('./lib/discordClient');
 const { flagCard } = require('./lib/flagCard');
 const { cleanMatch } = require('./lib/flagText');
-const { loadHistory, historyFor } = require('./lib/flagHistory');
+const { loadHistory, historyFor, historyWithResult } = require('./lib/flagHistory');
+const { mainFlag, finishedMatch, grade, resultLine, resultPost, xResultText, byLeague, RESULT_FRAMES } = require('./lib/flagResult');
+const { flagResultCard } = require('./lib/flagResultCard');
+const apiQuota = require('./lib/apiFootballQuota');
+const { chunk } = require('./lib/matchEvents');
 const { newFlags, flagPost, withCard, readyToPost } = require('./lib/inplayFlags');
 const { xEligible, xFlagText, xLinkReply, leaguesFrom, FRAMES } = require('./lib/inplayFlagsX');
 const { postTweet, uploadImage, getXConfig } = require('./lib/xClient');
@@ -49,6 +65,9 @@ const { mayPost } = require('./lib/xGuard');
 const xEnabled = () => process.env.X_INPLAY_ENABLED === '1';
 const X_DAILY_CAP = Number(process.env.X_INPLAY_DAILY_CAP) || 6;
 const X_MAX_PER_PASS = 2;
+const RESULTS_ON = process.env.INPLAY_RESULTS !== '0';
+const X_RESULTS_CAP = process.env.X_INPLAY_RESULTS_CAP ? Number(process.env.X_INPLAY_RESULTS_CAP) : 2;
+const ENDED_DISCORD = 'ended:discord', ENDED_X = 'ended:x';
 
 /** Card off with INPLAY_FLAGS_CARD=0; any other value (or unset) draws it. */
 const CARD_ON = process.env.INPLAY_FLAGS_CARD !== '0';
@@ -190,10 +209,10 @@ async function xLedger(supabase, matchIds) {
     }
   }
   const { count, error: cErr } = await supabase.from('inplay_flag_x_posts')
-    .select('match_id', { count: 'exact', head: true }).gte('posted_at', ukDayStart().toISOString());
+    .select('match_id', { count: 'exact', head: true }).neq('flag_key', ENDED_DISCORD).gte('posted_at', ukDayStart().toISOString());
   if (cErr) throw new Error(`inplay_flag_x_posts count: ${cErr.message}`);
   const { data: recent, error: rErr } = await supabase.from('inplay_flag_x_posts')
-    .select('skeleton').order('posted_at', { ascending: false }).limit(8);
+    .select('skeleton').neq('flag_key', ENDED_DISCORD).order('posted_at', { ascending: false }).limit(8);
   if (rErr) throw new Error(`inplay_flag_x_posts recent: ${rErr.message}`);
   return { posted, today: count ?? 0, recent: (recent ?? []).map(r => r.skeleton).filter(Boolean) };
 }
@@ -208,9 +227,9 @@ async function leagueIds(supabase, matchIds) {
 }
 
 /** The first frame (rotating from `start`) the similarity guard accepts. */
-function pickText(match, flag, start, ctx) {
-  for (let k = 0; k < FRAMES.length; k++) {
-    const text = xFlagText(match, flag, start + k);
+function pickText(match, flag, start, ctx, frame = i => xFlagText(match, flag, i), frames = FRAMES.length) {
+  for (let k = 0; k < frames; k++) {
+    const text = frame(start + k);
     const verdict = mayPost({ text, recentSkeletons: ctx.recent, postedToday: ctx.today,
       env: { ...process.env, X_POSTING_ENABLED: '1', X_DAILY_CAP: String(X_DAILY_CAP) } });
     if (verdict.ok) return { text, skeleton: verdict.skeleton };
@@ -270,6 +289,130 @@ async function xPass(supabase, tracker) {
   return sent;
 }
 
+// ── how it ended ────────────────────────────────────────────────────────────
+
+/** A follow-up is only news near the whistle: nothing that kicked off longer ago than this. */
+const RESULT_WINDOW_MIN = 200;
+/** No match has finished before this, so none is asked about sooner. */
+const EARLIEST_END_MIN = 105;
+
+async function fetchFixtures(externalIds) {
+  const key = process.env.API_FOOTBALL_KEY;
+  const out = new Map();
+  for (const ids of chunk(externalIds)) {
+    const res = await fetch(`https://v3.football.api-sports.io/fixtures?ids=${ids.join('-')}`,
+      { headers: { 'x-apisports-key': key }, signal: AbortSignal.timeout(30000) });
+    if (!res.ok) throw new Error(`API-Football HTTP ${res.status}`);
+    apiQuota.report(Object.fromEntries(res.headers));
+    for (const fx of (await res.json())?.response ?? []) out.set(String(fx?.fixture?.id), fx);
+  }
+  return out;
+}
+
+async function endedPass(supabase, webhook, { discord = true, x = false, now = Date.now(), getFixtures = fetchFixtures } = {}) {
+  const since = new Date(now - RESULT_WINDOW_MIN * 60000).toISOString();
+  const { data: flags, error } = await supabase.from('v_inplay_flag_outcomes')
+    .select('match_id, flag_key, kind, side, est_minute, posted_at, home, away').gte('posted_at', since).limit(1000);
+  if (error) throw new Error(`flags read: ${error.message}`);
+  const byMatch = new Map();
+  for (const f of flags ?? []) byMatch.set(f.match_id, [...(byMatch.get(f.match_id) ?? []), f]);
+  if (!byMatch.size) return 0;
+
+  const ids = [...byMatch.keys()];
+  const { data: ledger, error: lErr } = await supabase.from('inplay_flag_x_posts').select('match_id, flag_key').in('match_id', ids);
+  if (lErr) throw new Error(`follow-up ledger read: ${lErr.message}`);
+  const has = (id, key) => (ledger ?? []).some(r => r.match_id === id && r.flag_key === key);
+  // X follows up only on a flag X carried, and with that same flag.
+  const xFlags = id => byMatch.get(id).filter(f => has(id, f.flag_key));
+  const wants = id => ({ discord: discord && !has(id, ENDED_DISCORD), x: x && !has(id, ENDED_X) && xFlags(id).length > 0 });
+
+  const { data: rows, error: mErr } = await supabase.from('matches')
+    .select('id, external_id, kickoff_at, league:leagues ( name, external_id )').in('id', ids);
+  if (mErr) throw new Error(`matches read: ${mErr.message}`);
+  const due = (rows ?? []).filter(m => {
+    const mins = (now - Date.parse(m.kickoff_at)) / 60000, w = wants(m.id);
+    return m.external_id && mins >= EARLIEST_END_MIN && mins <= RESULT_WINDOW_MIN && (w.discord || w.x);
+  });
+  if (!due.length) return 0;
+
+  const fixtures = await getFixtures(due.map(m => String(m.external_id)));
+  const table = await loadHistory(supabase);
+  const ready = [];
+  for (const m of due) {
+    const [first] = byMatch.get(m.id);
+    const match = finishedMatch(fixtures.get(String(m.external_id)),
+      { id: m.id, home: first.home, away: first.away, league: m.league?.name, leagueExt: m.league?.external_id });
+    if (match) ready.push({ match, w: wants(m.id) });
+  }
+  console.log(`[inplayFlags:ended] ${due.length} flagged match(es) near full time, ${ready.length} finished`);
+
+  // Clubs whose lineup carried no kit: the most common one we hold, as on the flag card.
+  const plain = ready.map(r => r.match).filter(m => !m.colors.home || !m.colors.away);
+  if (CARD_ON && plain.length) await loadTeamColors(supabase, plain).catch(e => console.log(`[inplayFlags:ended] team colours: ${e.message}`));
+  for (const m of plain) m.colors = { home: m.colors.home ?? TEAM_COLORS.get(m.homeFeedName) ?? null, away: m.colors.away ?? TEAM_COLORS.get(m.awayFeedName) ?? null };
+
+  const story = (match, flag) => {
+    const outcome = flag ? grade(match, flag) : null;
+    if (!outcome) return null;
+    const line = resultLine(match, flag, outcome);
+    const name = flag.side === 'away' ? match.awayTeam : match.homeTeam;
+    return { match, flag, line, history: historyWithResult(table, { kind: flag.kind, minute: Number(flag.est_minute), name, outcome, matchId: match.id, flagKey: flag.flag_key }) };
+  };
+  /** Claim, post, record. The claim is released only when the channel proved nothing went out. */
+  const once = async (key, match, skeleton, post) => {
+    const { error: cErr } = await supabase.from('inplay_flag_x_posts').insert({ match_id: match.id, flag_key: key, skeleton });
+    if (cErr) { if (/duplicate key/.test(cErr.message)) return false; throw new Error(`follow-up claim: ${cErr.message}`); }
+    try {
+      const res = await post();
+      if (res?.message_id) await supabase.from('inplay_flag_x_posts').update({ external_msg_id: res.message_id }).eq('match_id', match.id).eq('flag_key', key);
+      return true;
+    } catch (e) {
+      if (e.discordRejected || e.xRejected) await supabase.from('inplay_flag_x_posts').delete().eq('match_id', match.id).eq('flag_key', key);
+      console.log(`[inplayFlags:ended] ${key} failed (${e.message}) for ${match.homeTeam} v ${match.awayTeam}`);
+      return false;
+    }
+  };
+
+  let sent = 0;
+  for (const { match, w } of ready.filter(r => r.w.discord).slice(0, MAX_POSTS_PER_PASS)) {
+    // The clearest flag that really happened: one raised on a struck-off goal is passed over.
+    const rest = [...byMatch.get(match.id)];
+    let s = null;
+    for (let f = mainFlag(rest); f && !s; f = mainFlag(rest)) { s = story(match, f); rest.splice(rest.indexOf(f), 1); }
+    if (!s) continue;
+    const payload = resultPost(match, s.flag, s.line, s.history);
+    if (DRY_RUN) { console.log(JSON.stringify({ key: ENDED_DISCORD, ...payload.embeds[0] })); continue; }
+    let png = null;
+    if (CARD_ON) try { png = await flagResultCard(match, s.flag, s.line, s.history); }
+      catch (e) { console.log(`[inplayFlags:ended] card failed (${e.message}), posting text only`); }
+    if (await once(ENDED_DISCORD, match, null, () => (png
+      ? postWebhookFiles(webhook, withCard(payload, 'ended.png'), [{ name: 'ended.png', data: png, type: 'image/png',
+        description: `Full-time: ${match.homeTeam} ${match.homeGoals}-${match.awayGoals} ${match.awayTeam}. ${s.line}` }])
+      : postWebhook(webhook, payload)))) sent++;
+  }
+
+  if (!ready.some(r => r.w.x)) return sent;
+  const { count, error: nErr } = await supabase.from('inplay_flag_x_posts').select('match_id', { count: 'exact', head: true })
+    .eq('flag_key', ENDED_X).gte('posted_at', ukDayStart().toISOString());
+  if (nErr) throw new Error(`follow-up count: ${nErr.message}`);
+  let today = count ?? 0;
+  const ctx = await xLedger(supabase, []);
+  const queue = ready.filter(r => r.w.x).map(r => story(r.match, mainFlag(xFlags(r.match.id)))).filter(Boolean).sort(byLeague);
+  for (const { match, flag, line, history } of queue) {
+    if (today >= X_RESULTS_CAP || ctx.today >= X_DAILY_CAP) break;
+    const pick = pickText(match, flag, ctx.today, ctx, i => xResultText(match, flag, line, i), RESULT_FRAMES.length);
+    if (!pick.text) { console.log(`[inplayFlags:ended] X refused (${pick.refused})`); continue; }
+    if (DRY_RUN) { console.log(`[inplayFlags:ended] would post to X:\n${pick.text}`); today++; continue; }
+    let png;
+    try { png = await flagResultCard(match, flag, line, history); }
+    catch (e) { console.log(`[inplayFlags:ended] X card failed (${e.message}), skipped`); continue; }
+    if (await once(ENDED_X, match, pick.skeleton, async () => postTweet(pick.text, { mediaIds: [await uploadImage(png)] }))) {
+      sent++; today++; ctx.today++; ctx.recent.unshift(pick.skeleton);
+    }
+  }
+  return sent;
+}
+
 async function run() {
   const url = process.env.SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -286,12 +429,18 @@ async function run() {
   const deadline = Date.now() + LOOP_MIN * 60 * 1000;
   let total = 0;
   for (;;) {
+    // First, and even when nothing is live: the last match of the night ends after the gate shuts.
+    if (RESULTS_ON && process.env.API_FOOTBALL_KEY) {
+      try { total += await endedPass(supabase, webhook, { discord, x }); }
+      catch (e) { console.log(`[inplayFlags:ended] pass failed: ${e.message}`); }   // never stops the live flags
+    }
     const r = await pass(supabase, webhook, { discord, x });
     total += r.posted;
     if (!r.live) { console.log('[inplayFlags] nothing in play, stopping'); break; }
     if (DRY_RUN || Date.now() + POLL_SEC * 1000 > deadline) break;
     await sleep(POLL_SEC * 1000);
   }
+  if (!DRY_RUN) await apiQuota.persistQuota(supabase);
   console.log(`[inplayFlags] done: ${total} posted`);
 }
 
@@ -299,4 +448,4 @@ if (require.main === module) {
   run().catch(e => { console.error(e.message || e); process.exit(1); });
 }
 
-module.exports = { run, pass, xPass, pickText, ukDayStart };
+module.exports = { run, pass, xPass, endedPass, pickText, ukDayStart };

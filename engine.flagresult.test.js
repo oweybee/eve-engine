@@ -1,0 +1,155 @@
+'use strict';
+// lib/flagResult and postInplayFlags.endedPass — the full-time follow-up to an in-play flag.
+
+process.env.DISCORD_POSTING_ENABLED = '0';
+const assert = require('assert');
+const { mainFlag, finishedMatch, grade, resultLine, resultPost, xResultText, byLeague, RESULT_FRAMES } = require('./lib/flagResult');
+const { flagResultCard, layout } = require('./lib/flagResultCard');
+const { tally, historyWithResult } = require('./lib/flagHistory');
+const { skeletonOf, SIMILARITY_WINDOW } = require('./lib/xGuard');
+
+let n = 0;
+const ok = name => { n++; console.log(`ok ${n} ${name}`); };
+const t = (name, fn) => { fn(); ok(name); };
+
+/** "10a 45+2h 40ar" -> API-Football events: minute, side, r = red card. */
+const feed = s => s.split(' ').filter(Boolean).map((x, i) => {
+  const [, m, extra, side, red] = /^(\d+)(?:\+(\d+))?([ha])(r?)$/.exec(x);
+  return { type: red ? 'Card' : 'Goal', detail: red ? 'Red Card' : 'Normal Goal', team: { id: side === 'h' ? 1 : 2 },
+    time: { elapsed: +m, extra: extra ? +extra : null }, player: { id: 100 + i, name: `P${i}` } };
+});
+const fixture = (h, a, events, over = {}) => ({ fixture: { id: 9, status: { short: 'FT' } }, goals: { home: h, away: a },
+  teams: { home: { id: 1 }, away: { id: 2 } }, events: feed(events), ...over });
+const ROW = { id: 'm1', home: 'Everton', away: 'Sunderland', league: 'Premier League', leagueExt: '39' };
+const done = (h, a, events, over) => finishedMatch(fixture(h, a, events, over), ROW);
+const flag = (key, minute, over = {}) => { const [kind, side] = key.split(':');
+  return { flag_key: key, kind, side: side === 'match' ? null : side, est_minute: minute, match_id: 'm1', posted_at: '2026-12-29T15:00:00Z', ...over }; };
+
+t('real matches of 26 and 28 Dec grade as the database graded them', () => {
+  for (const [h, a, ev, key, min, want] of [
+    [0, 2, '41a 70a', 'fav-trailing:home', 42, 'no'], [3, 1, '15a 21h 38h 55h', 'fav-trailing:home', 17, 'yes'],
+    [1, 1, '19a 73h', 'fav-trailing:home', 23, 'yes'], [2, 1, '24h 45+2a 64h', 'fav-trailing:away', 26, 'no'],
+    [1, 1, '22h 36a', 'pressure:home', 42, 'no'], [1, 1, '45+1a 60h', 'pressure:away', 33, 'yes'],
+    [0, 1, '30a', 'pressure:home', 29, 'no'], [0, 3, '45hr 82a 86a 90+2a', 'red-card:home:1', 45, 'yes'],
+    [0, 0, '', 'goals-due:match', 30, 'no'], [1, 1, '85a 90+4h', 'goals-due:match', 29, 'yes'],
+  ]) assert.strictEqual(grade(done(h, a, ev), flag(key, min)), want, `${key} ${ev}`);
+});
+
+t('a flag raised on a struck-off goal gets no follow-up', () => {
+  assert.strictEqual(grade(done(1, 1, '70h 77a'), flag('fav-trailing:away', 20)), null);
+  assert.strictEqual(grade(done(1, 0, '12h'), flag('goals-due:match', 33)), null);
+  assert.strictEqual(grade(done(1, 0, '12h'), flag('red-card:home:1', 33)), null);
+});
+
+t('no result until the match is over and the goals add up to the score', () => {
+  assert(done(1, 0, '12h'));
+  assert.strictEqual(done(2, 0, '12h'), null);
+  for (const short of ['2H', 'ET', 'AET', 'PEN', 'AWD']) assert.strictEqual(done(1, 0, '12h', { fixture: { status: { short } } }), null);
+});
+
+t('a manager sent off is not a man down, and one dismissal counts once', () => {
+  const lineups = [{ team: { id: 1 }, startXI: [{ player: { id: 100 } }], substitutes: [] }];
+  const m = done(0, 0, '40hr 50hr', { lineups });                       // ids 100 (player) and 101 (not in the squad)
+  assert.strictEqual(m.events.filter(e => e.kind === 'red').length, 1);
+  const twice = fixture(0, 0, '40hr 52hr'); twice.events[1].player = twice.events[0].player;
+  assert.strictEqual(finishedMatch(twice, ROW).events.length, 1);
+});
+
+t('the kind picks the flag and the league picks the X order, never the result', () => {
+  const flags = [flag('goals-due:match', 30, { outcome: 'yes' }), flag('pressure:home', 20, { outcome: 'yes' }), flag('fav-trailing:home', 40, { outcome: 'no' })];
+  assert.strictEqual(mainFlag(flags).kind, 'fav-trailing');
+  const x = (leagueExt, outcome) => ({ match: { leagueExt }, flag: flag('fav-trailing:home', 10), outcome });
+  assert.deepStrictEqual([x('42', 'yes'), x('39', 'no'), x('140', 'yes')].sort(byLeague).map(q => q.match.leagueExt), ['39', '140', '42']);
+});
+
+t('the line says what happened, miss or not', () => {
+  const line = (h, a, ev, key, min) => { const m = done(h, a, ev), f = flag(key, min); return resultLine(m, f, grade(m, f)); };
+  assert.strictEqual(line(3, 1, '10a 59h 60h 67h', 'fav-trailing:home', 20), 'Everton came back to win 3-1.');
+  assert.strictEqual(line(1, 2, '10h 59a 60a', 'fav-trailing:away', 20), 'Sunderland came back to win 2-1.');
+  assert.strictEqual(line(0, 2, '41a 70a', 'fav-trailing:home', 42), "Everton didn't turn it round.");
+  assert.strictEqual(line(0, 1, '30a', 'pressure:home', 29), 'Everton pushed. No goal came.');
+  assert.strictEqual(line(1, 1, '45+1a 60h', 'pressure:away', 33), "Sunderland got their goal on 45+1'.");
+  assert.strictEqual(line(0, 1, '20hr 60a', 'red-card:home:1', 21), 'Everton lost it with ten men.');
+  assert.strictEqual(line(0, 0, '', 'goals-due:match', 30), 'It finished 0-0.');
+  assert.strictEqual(line(1, 0, '71h', 'goals-due:match', 31), "The first goal took until 71'.");
+});
+
+t('this match is in the count exactly once', () => {
+  const rows = Array.from({ length: 60 }, (_, i) => ({ match_id: `x${i}`, flag_key: 'fav-trailing:home', kind: 'fav-trailing', est_minute: 20, outcome: i < 30 ? 'yes' : 'no' }));
+  const arg = { kind: 'fav-trailing', minute: 20, name: 'Everton', outcome: 'no', matchId: 'm1', flagKey: 'fav-trailing:home' };
+  const fresh = historyWithResult(tally(rows), arg);
+  assert.deepStrictEqual([fresh.yes, fresh.n], [30, 61]);
+  assert(fresh.answer.includes("one of the 31 that didn't"));
+  const graded = historyWithResult(tally([...rows, { ...rows[59], match_id: 'm1' }]), arg);
+  assert.deepStrictEqual([graded.yes, graded.n], [30, 61]);
+});
+
+t('posts carry no dash, no link on X, and more shapes than the guard remembers', () => {
+  const m = done(0, 2, '41a 70a'), f = flag('fav-trailing:home', 42), line = resultLine(m, f, 'no');
+  const shapes = RESULT_FRAMES.map((_, i) => xResultText(m, f, line, i));
+  assert(new Set(shapes.map(skeletonOf)).size > SIMILARITY_WINDOW);
+  for (const s of [...shapes, JSON.stringify(resultPost(m, f, line, null))]) assert(!/[–—]/.test(s), s);
+  for (const s of shapes) { assert(!/https?:/.test(s)); assert(s.length <= 280, `${s.length}`); }
+});
+
+t('events stay on the timeline and clear of each other', () => {
+  const m = done(0, 5, '84a 86a 87a 89a 90+3a');
+  const { placed } = layout(m.events, 85, 'home');
+  placed.forEach((e, i) => { assert(e.x <= 888 - 24 && e.x > 0); if (i) assert(e.x - placed[i - 1].x >= 52 - 1e-9); });
+});
+
+// ── the pass, with every outside call faked ─────────────────────────────────
+
+const NOW = Date.parse('2026-12-29T17:00:00Z');
+function fakeDb(tables) {
+  const writes = [];
+  const from = name => {
+    const filters = []; let op = null, patch = null;
+    const rows = () => (tables[name] ?? []).filter(r => filters.every(f => f(r)));
+    const q = {
+      select: () => q, order: () => q, limit: () => q, range: () => q, not: () => q, maybeSingle: () => q,
+      in: (c, v) => { filters.push(r => v.includes(r[c])); return q; }, gte: () => q,
+      eq: (c, v) => { filters.push(r => r[c] === v); return q; }, neq: (c, v) => { filters.push(r => r[c] !== v); return q; },
+      insert: row => { op = 'insert'; patch = row; return q; }, update: row => { op = 'update'; patch = row; return q; }, delete: () => { op = 'delete'; return q; },
+      then: res => {
+        if (op) { writes.push([op, name, patch]); if (op === 'insert') (tables[name] ??= []).push(patch); return Promise.resolve({ error: null }).then(res); }
+        return Promise.resolve({ data: rows(), count: rows().length, error: null }).then(res);
+      },
+    };
+    return q;
+  };
+  return { from, writes };
+}
+
+(async () => {
+  process.env.INPLAY_FLAGS_CARD = '0';
+  const sentPosts = [];
+  const client = require('./lib/discordClient');
+  client.postWebhook = async (_, p) => { sentPosts.push(p); return { message_id: 'd1' }; };
+  const { endedPass } = require('./postInplayFlags');
+
+  const f = flag('fav-trailing:home', 42, { home: 'Everton', away: 'Sunderland', posted_at: '2026-12-29T15:42:00Z' });
+  const tables = { v_inplay_flag_outcomes: [f], inplay_flag_x_posts: [],
+    matches: [{ id: 'm1', external_id: '9', kickoff_at: '2026-12-29T15:00:00Z', league: { name: 'Premier League', external_id: '39' } }] };
+  const getFixtures = async ids => { assert.deepStrictEqual(ids, ['9']); return new Map([['9', fixture(0, 2, '41a 70a')]]); };
+  const db = fakeDb(tables);
+  assert.strictEqual(await endedPass(db, 'hook', { now: NOW, getFixtures }), 1);
+  assert(sentPosts[0].embeds[0].title.includes("Everton didn't turn it round."));
+  assert(db.writes.every(w => w[1] === 'inplay_flag_x_posts'), 'the follow-up must never write to inplay_flag_posts');
+  ok('a miss is posted, and its ledger row stays out of the graded flags table');
+
+  assert.strictEqual(await endedPass(db, 'hook', { now: NOW, getFixtures: async () => assert.fail('asked again') }), 0);
+  assert.strictEqual(sentPosts.length, 1);
+  ok('one follow-up per match, however often the pass runs');
+
+  const early = fakeDb({ ...tables, inplay_flag_x_posts: [], matches: [{ ...tables.matches[0], kickoff_at: '2026-12-29T15:30:00Z' }] });
+  assert.strictEqual(await endedPass(early, 'hook', { now: NOW, getFixtures: async () => assert.fail('too early') }), 0);
+  const old = fakeDb({ ...tables, inplay_flag_x_posts: [], matches: [{ ...tables.matches[0], kickoff_at: '2026-12-29T12:00:00Z' }] });
+  assert.strictEqual(await endedPass(old, 'hook', { now: NOW, getFixtures: async () => assert.fail('too late') }), 0);
+  ok('nothing is asked before a match can be over, or posted hours after it');
+
+  const png = await flagResultCard(done(1, 3, '20hr 22a 50a 60h 88a'), flag('red-card:home:1', 21), 'Everton lost it with ten men.');
+  assert.deepStrictEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1080, 1350]);
+  ok('the card draws at 1080x1350, with or without a count');
+  console.log(`\n${n} passed`);
+})().catch(e => { console.error(e); process.exit(1); });
