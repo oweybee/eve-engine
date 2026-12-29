@@ -215,7 +215,7 @@ t('no card can show a goal beside 0 shots on target', () => {
 
 // ── the card, the history line and the copy fixes (28 Dec 2026) ─────────────
 const { cleanMatch, plainDashes, clubDisplay } = require('./lib/flagText');
-const { tally, historyFor, loadHistory, periodOf, MIN_GAMES } = require('./lib/flagHistory');
+const { STRUCK_OFF, tally, historyFor, loadHistory, periodOf, MIN_GAMES } = require('./lib/flagHistory');
 const { flagCard, headline } = require('./lib/flagCard');
 const { xLinkReply } = require('./lib/inplayFlagsX');
 
@@ -237,6 +237,15 @@ t('history counts finished games from the same part of the match only', () => {
   // first-half stoppage time is still the first half
   assert.strictEqual(periodOf(47, '1H'), '1H');
   assert.strictEqual(periodOf(46, '2H'), '46-60');
+});
+
+t('a flag raised on a struck-off goal is not counted as a comeback', () => {
+  const [gone] = STRUCK_OFF;
+  assert.strictEqual(STRUCK_OFF.size, 23);
+  const rows = [...graded('fav-trailing', 20, 'yes', 50), { kind: 'fav-trailing', est_minute: 20, outcome: 'yes', match_id: gone },
+    { kind: 'goals-due', est_minute: 30, outcome: 'yes', match_id: gone }];
+  assert.deepStrictEqual(tally(rows).get('fav-trailing|1H'), { yes: 50, n: 50 });
+  assert.deepStrictEqual(tally(rows).get('goals-due|1H'), { yes: 1, n: 1 });
 });
 
 t('too few games, an unknown flag or no table says nothing', () => {
