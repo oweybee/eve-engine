@@ -40,7 +40,7 @@
  *   X_INPLAY_LINK_REPLY          '1' replies to each X post with its tagged match link (default off: X bills link posts at a higher rate)
  *   X_INPLAY_DAILY_CAP           X posts per UK day (default 6)
  *   X_INPLAY_LEAGUES             API-Football league ids for X (default: 14 leagues, see lib/inplayFlagsX)
- *   INPLAY_RESULTS               '1' posts the full-time follow-ups (paused by default)
+ *   INPLAY_RESULTS               '0' stops the full-time follow-ups
  *   API_FOOTBALL_KEY             needed for the follow-ups; without it they are skipped
  *   X_INPLAY_RESULTS_CAP         follow-ups on X per UK day (default 2, inside X_INPLAY_DAILY_CAP)
  *   SITE_URL                     default https://maxedge.live
@@ -51,8 +51,8 @@ const { createClient } = require('@supabase/supabase-js');
 const { postWebhook, postWebhookFiles, channelEnabled } = require('./lib/discordClient');
 const { flagCard } = require('./lib/flagCard');
 const { cleanMatch } = require('./lib/flagText');
-const { loadHistory, historyFor, historyWithResult } = require('./lib/flagHistory');
-const { mainFlag, finishedMatch, grade, resultLine, resultPost, xResultText, byLeague, RESULT_FRAMES } = require('./lib/flagResult');
+const { loadHistory, historyFor } = require('./lib/flagHistory');
+const { mainFlag, finishedMatch, grade, resultLine, resultStory, resultPost, xResultText, byLeague, RESULT_FRAMES } = require('./lib/flagResult');
 const { flagResultCard } = require('./lib/flagResultCard');
 const apiQuota = require('./lib/apiFootballQuota');
 const { chunk } = require('./lib/matchEvents');
@@ -65,8 +65,7 @@ const { mayPost } = require('./lib/xGuard');
 const xEnabled = () => process.env.X_INPLAY_ENABLED === '1';
 const X_DAILY_CAP = Number(process.env.X_INPLAY_DAILY_CAP) || 6;
 const X_MAX_PER_PASS = 2;
-// Paused 29 Dec 2026: Owen could not follow the first card. Back on when the redraw is approved.
-const RESULTS_ON = process.env.INPLAY_RESULTS === '1';
+const RESULTS_ON = process.env.INPLAY_RESULTS !== '0';
 const X_RESULTS_CAP = process.env.X_INPLAY_RESULTS_CAP ? Number(process.env.X_INPLAY_RESULTS_CAP) : 2;
 const ENDED_DISCORD = 'ended:discord', ENDED_X = 'ended:x';
 
@@ -342,7 +341,6 @@ async function endedPass(supabase, webhook, { discord = true, x = false, now = D
   if (!due.length) return 0;
 
   const fixtures = await getFixtures(due.map(m => String(m.external_id)));
-  const table = await loadHistory(supabase);
   const ready = [];
   for (const m of due) {
     const [first] = byMatch.get(m.id);
@@ -360,9 +358,7 @@ async function endedPass(supabase, webhook, { discord = true, x = false, now = D
   const story = (match, flag) => {
     const outcome = flag ? grade(match, flag) : null;
     if (!outcome) return null;
-    const line = resultLine(match, flag, outcome);
-    const name = flag.side === 'away' ? match.awayTeam : match.homeTeam;
-    return { match, flag, line, history: historyWithResult(table, { kind: flag.kind, minute: Number(flag.est_minute), name, outcome, matchId: match.id, flagKey: flag.flag_key }) };
+    return { match, flag, line: resultLine(match, flag, outcome), steps: resultStory(match, flag) };
   };
   /** Claim, post, record. The claim is released only when the channel proved nothing went out. */
   const once = async (key, match, skeleton, post) => {
@@ -386,10 +382,10 @@ async function endedPass(supabase, webhook, { discord = true, x = false, now = D
     let s = null;
     for (let f = mainFlag(rest); f && !s; f = mainFlag(rest)) { s = story(match, f); rest.splice(rest.indexOf(f), 1); }
     if (!s) continue;
-    const payload = resultPost(match, s.flag, s.line, s.history);
+    const payload = resultPost(match, s.flag, s.line);
     if (DRY_RUN) { console.log(JSON.stringify({ key: ENDED_DISCORD, ...payload.embeds[0] })); continue; }
     let png = null;
-    if (CARD_ON) try { png = await flagResultCard(match, s.flag, s.line, s.history); }
+    if (CARD_ON) try { png = await flagResultCard(match, s.flag, s.line, s.steps); }
       catch (e) { console.log(`[inplayFlags:ended] card failed (${e.message}), posting text only`); }
     if (await once(ENDED_DISCORD, match, null, () => (png
       ? postWebhookFiles(webhook, withCard(payload, 'ended.png'), [{ name: 'ended.png', data: png, type: 'image/png',
@@ -404,13 +400,13 @@ async function endedPass(supabase, webhook, { discord = true, x = false, now = D
   let today = count ?? 0;
   const ctx = await xLedger(supabase, []);
   const queue = ready.filter(r => r.w.x).map(r => story(r.match, mainFlag(xFlags(r.match.id)))).filter(Boolean).sort(byLeague);
-  for (const { match, flag, line, history } of queue) {
+  for (const { match, flag, line, steps } of queue) {
     if (today >= X_RESULTS_CAP || ctx.today >= X_DAILY_CAP) break;
     const pick = pickText(match, flag, ctx.today, ctx, i => xResultText(match, flag, line, i), RESULT_FRAMES.length);
     if (!pick.text) { console.log(`[inplayFlags:ended] X refused (${pick.refused})`); continue; }
     if (DRY_RUN) { console.log(`[inplayFlags:ended] would post to X:\n${pick.text}`); today++; continue; }
     let png;
-    try { png = await flagResultCard(match, flag, line, history); }
+    try { png = await flagResultCard(match, flag, line, steps); }
     catch (e) { console.log(`[inplayFlags:ended] X card failed (${e.message}), skipped`); continue; }
     if (await once(ENDED_X, match, pick.skeleton, async () => postTweet(pick.text, { mediaIds: [await uploadImage(png)] }))) {
       sent++; today++; ctx.today++; ctx.recent.unshift(pick.skeleton);
