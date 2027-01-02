@@ -10,7 +10,13 @@
 // Secret: META_PAGE_TOKEN, a system-user token with pages_manage_posts, pages_read_engagement,
 // pages_show_list, instagram_basic, instagram_content_publish, business_management.
 // A failed publish is marked failed and never retried automatically, so nothing posts twice.
+//
+// X (migration 208): rows with platform 'x' post to @maxedgelive through the X API with the
+// same X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN, X_ACCESS_SECRET secrets prime-post-x uses.
+// Text or one image only. reply_text, if set, goes up as a reply to the main post (the link
+// self-reply); if that reply fails the main post still counts as published and the error says so.
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4'
+import { oauthHeader } from './oauth1.ts'
 
 const G = 'https://graph.facebook.com/v23.0'
 // The Page is found from the token (/me/accounts) rather than typed: the id in a
@@ -45,7 +51,52 @@ async function ctx() {
   return ctxCache
 }
 
-async function publish(row: any) {
+const xKeys = () => {
+  const k = {
+    consumerKey: Deno.env.get('X_API_KEY') ?? '', consumerSecret: Deno.env.get('X_API_SECRET') ?? '',
+    token: Deno.env.get('X_ACCESS_TOKEN') ?? '', tokenSecret: Deno.env.get('X_ACCESS_SECRET') ?? '',
+  }
+  if (!k.consumerKey || !k.consumerSecret || !k.token || !k.tokenSecret) throw new Error('X_API_* secrets are not set in Edge Function secrets')
+  return k
+}
+
+async function xPost(url: string, body: unknown) {
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { authorization: await oauthHeader('POST', url, xKeys()), 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  const text = await r.text()
+  if (!r.ok) throw new Error(`X ${r.status} ${text.slice(0, 300)}`)
+  return JSON.parse(text)
+}
+
+function b64(bytes: Uint8Array) {
+  let s = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(s)
+}
+
+async function publishX(row: any) {
+  if (row.media_type === 'video') throw new Error('No video on X')
+  const body: Record<string, unknown> = { text: row.caption }
+  if (row.media_type === 'image') {
+    const img = await fetch(row.media_url)
+    if (!img.ok) throw new Error(`image download HTTP ${img.status}`)
+    const media = await xPost('https://api.x.com/2/media/upload', { media: b64(new Uint8Array(await img.arrayBuffer())), media_category: 'tweet_image' })
+    body.media = { media_ids: [media.data.id] }
+  }
+  const id = (await xPost('https://api.x.com/2/tweets', body)).data.id as string
+  const patch: Record<string, unknown> = {}
+  if (row.reply_text) {
+    try { patch.reply_post_id = (await xPost('https://api.x.com/2/tweets', { text: row.reply_text, reply: { in_reply_to_tweet_id: id } })).data.id }
+    catch (e) { patch.error = `main post live; link reply failed: ${String(e).slice(0, 400)}` }
+  }
+  return { post_id: id, patch }
+}
+
+async function publish(row: any): Promise<{ post_id?: string; container_id?: string; patch?: Record<string, unknown> }> {
+  if (row.platform === 'x') return publishX(row)
   const c = await ctx()
   const t = c.pageToken
   if (row.platform === 'facebook') {
@@ -77,6 +128,7 @@ async function run() {
   const out: string[] = []
   const now = new Date().toISOString()
   const { data: due } = await sb.from('social_queue').select('*')
+    .in('platform', ['facebook', 'instagram', 'x'])
     .or(`and(status.eq.queued,publish_at.lte.${now}),status.eq.processing`).order('publish_at').limit(10)
   for (const row of due ?? []) {
     try {
@@ -85,7 +137,7 @@ async function run() {
           .eq('id', row.id).eq('status', 'queued').select().maybeSingle()
         if (!claimed) continue
         const r = await publish(row)
-        if (r.post_id) { await setRow(row.id, { status: 'published', post_id: r.post_id, error: null }); out.push(`${row.platform} published ${r.post_id}`); continue }
+        if (r.post_id) { await setRow(row.id, { status: 'published', post_id: r.post_id, error: null, ...(r.patch ?? {}) }); out.push(`${row.platform} published ${r.post_id}`); continue }
         row.container_id = r.container_id
         await setRow(row.id, { status: 'processing', container_id: r.container_id })
       }
